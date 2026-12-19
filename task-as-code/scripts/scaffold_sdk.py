@@ -3,26 +3,28 @@
 Scaffold a Task as Code (TaC) SDK folder structure.
 
 Usage:
-    python3 scaffold_sdk.py <task-name> [output-dir] [--package <pkg_name>]
+    python3 scaffold_sdk.py <task-name> [output-dir] [--package <pkg_name>] [--no-llm]
 
 Examples:
     python3 scaffold_sdk.py design-system
     python3 scaffold_sdk.py web-research ./my-sdks/
+    python3 scaffold_sdk.py csv-analytics ./my-sdks/ --no-llm
     python3 scaffold_sdk.py code-review /tmp/ --package code_review_sdk
 
 Creates:
     <task-name>-sdk/
     ├── SKILL.md                  (placeholder — generate with gen_consumer_skill.py)
-    ├── pyproject.toml            (modern packaging for uv / pip)
-    ├── requirements.txt          (direct dependency pins)
+    ├── pyproject.toml            (modern packaging for uv / pip; provider SDKs optional)
+    ├── requirements.txt          (optional direct dependency pins)
     ├── <task_name>_sdk/          (non-colliding Python package namespace)
     │   ├── __init__.py
     │   ├── core.py               (deterministic primitives)
-    │   ├── llm.py                (LLM-powered ops + _PROMPT_* constants)
-    │   ├── orchestrate.py        (TaskState + atomic persistence + agentic loop)
-    │   └── utils.py              (call_llm, parse_json_robust, retry, batch, dedupe_by)
+    │   ├── llm.py                (staged keyless + direct/CLI ops; omitted with --no-llm)
+    │   ├── orchestrate.py        (TaskState + atomic persistence + disjoint job-shard staging)
+    │   └── utils.py              (pluggable call_llm, parse_json_robust, retry, batch, dedupe_by)
     ├── examples/
     │   ├── simple_usage.py
+    │   ├── staged_usage.py       (zero-API-key staged host/subagent example; omitted with --no-llm)
     │   └── agentic_usage.py
     └── prompts/
         └── system.md
@@ -61,6 +63,7 @@ def scaffold(
     task_name: str,
     output_dir: Path | None = None,
     package_name: str | None = None,
+    include_llm: bool = True,
 ) -> Path:
     """Create the SDK folder structure for a given task name.
 
@@ -68,6 +71,7 @@ def scaffold(
         task_name: Kebab-case task name (e.g., "design-system").
         output_dir: Parent directory for the SDK folder (default: cwd).
         package_name: Optional Python package name (default: "<task_name>_sdk").
+        include_llm: If False (--no-llm), scaffold a Core-Only SDK without llm.py.
 
     Returns:
         Path to the created SDK directory.
@@ -90,19 +94,21 @@ def scaffold(
     (sdk_dir / "examples").mkdir()
     (sdk_dir / "prompts").mkdir()
 
-    files = {
+    files: dict[Path, str] = {
         sdk_dir / "SKILL.md": _skill_md_placeholder(slug),
-        sdk_dir / "pyproject.toml": _pyproject_toml(slug, pkg),
-        sdk_dir / "requirements.txt": _requirements(),
-        sdk_dir / pkg / "__init__.py": _init_py(slug, pkg),
+        sdk_dir / "pyproject.toml": _pyproject_toml(slug, pkg, include_llm=include_llm),
+        sdk_dir / "requirements.txt": _requirements(include_llm=include_llm),
+        sdk_dir / pkg / "__init__.py": _init_py(slug, pkg, include_llm=include_llm),
         sdk_dir / pkg / "core.py": _core_py(slug),
-        sdk_dir / pkg / "llm.py": _llm_py(slug),
         sdk_dir / pkg / "orchestrate.py": _orchestrate_py(slug),
         sdk_dir / pkg / "utils.py": _utils_py(),
-        sdk_dir / "examples" / "simple_usage.py": _simple_usage(slug, pkg),
+        sdk_dir / "examples" / "simple_usage.py": _simple_usage(slug, pkg, include_llm=include_llm),
         sdk_dir / "examples" / "agentic_usage.py": _agentic_usage(slug, pkg),
-        sdk_dir / "prompts" / "system.md": _system_md(slug, pkg),
+        sdk_dir / "prompts" / "system.md": _system_md(slug, pkg, include_llm=include_llm),
     }
+    if include_llm:
+        files[sdk_dir / pkg / "llm.py"] = _llm_py(slug)
+        files[sdk_dir / "examples" / "staged_usage.py"] = _staged_usage(slug, pkg)
 
     for path, content in files.items():
         path.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
@@ -128,7 +134,26 @@ def _skill_md_placeholder(name: str) -> str:
         """
 
 
-def _pyproject_toml(name: str, pkg: str) -> str:
+def _pyproject_toml(name: str, pkg: str, include_llm: bool = True) -> str:
+    if not include_llm:
+        return f"""\
+            [build-system]
+            requires = ["hatchling>=1.25.0"]
+            build-backend = "hatchling.build"
+
+            [project]
+            name = "{name}-sdk"
+            version = "0.1.0"
+            description = "{_title(name)} Core-Only Task-as-Code Python SDK"
+            requires-python = ">=3.10"
+            dependencies = []
+
+            [project.optional-dependencies]
+            dev = ["pytest>=8.0.0"]
+
+            [tool.hatch.build.targets.wheel]
+            packages = ["{pkg}"]
+            """
     return f"""\
         [build-system]
         requires = ["hatchling>=1.25.0"]
@@ -139,15 +164,16 @@ def _pyproject_toml(name: str, pkg: str) -> str:
         version = "0.1.0"
         description = "{_title(name)} Task-as-Code Python SDK"
         requires-python = ">=3.10"
-        dependencies = [
-            "pydantic>=2.10.0",
-        ]
+        # Keep core dependencies minimal so agent harnesses run Staged keyless mode with zero installs
+        dependencies = []
 
         [project.optional-dependencies]
+        pydantic = ["pydantic>=2.10.0"]
         anthropic = ["anthropic>=0.49.0"]
         openai = ["openai>=1.70.0"]
         gemini = ["google-genai>=1.0.0"]
         all = [
+            "pydantic>=2.10.0",
             "anthropic>=0.49.0",
             "openai>=1.70.0",
             "google-genai>=1.0.0",
@@ -159,18 +185,45 @@ def _pyproject_toml(name: str, pkg: str) -> str:
         """
 
 
-def _requirements() -> str:
+def _requirements(include_llm: bool = True) -> str:
+    if not include_llm:
+        return """\
+            # Core-Only TaC SDK — zero external LLM dependencies required.
+            # Add domain-specific deterministic dependencies below as needed:
+            # httpx>=0.28.0
+            """
     return """\
-        pydantic>=2.10.0
-        anthropic>=0.49.0
-        # openai>=1.70.0         # Uncomment if using OpenAI Responses API or OpenAI-compatible base_url
-        # google-genai>=1.0.0    # Uncomment if using Google Gemini
+        # Zero external dependencies required for Keyless Staged Mode (host agent / subagents)
+        # or Headless CLI Mode (TAC_BACKEND=cli).
+        #
+        # Uncomment provider SDKs only if using Direct API Mode (TAC_BACKEND=api):
+        # pydantic>=2.10.0
+        # anthropic>=0.49.0
+        # openai>=1.70.0         # OpenAI Responses API or OpenAI-compatible OPENAI_BASE_URL
+        # google-genai>=1.0.0    # Google Gemini
+        #
         # Add domain-specific dependencies below:
         # httpx>=0.28.0
         """
 
 
-def _init_py(name: str, pkg: str) -> str:
+def _init_py(name: str, pkg: str, include_llm: bool = True) -> str:
+    if not include_llm:
+        return f'''\
+            """
+            {_title(name)} SDK — Core-Only Task as Code (TaC) package.
+
+            Usage:
+                from {pkg} import core, orchestrate, utils
+
+            See SKILL.md for orchestration patterns and examples.
+            """
+
+            from . import core, orchestrate, utils
+
+            __all__ = ["core", "orchestrate", "utils"]
+            __version__ = "0.1.0"
+            '''
     return f'''\
         """
         {_title(name)} SDK — Task as Code (TaC) package.
@@ -178,7 +231,7 @@ def _init_py(name: str, pkg: str) -> str:
         Usage:
             from {pkg} import core, llm, orchestrate, utils
 
-        See SKILL.md for orchestration patterns and examples.
+        See SKILL.md for zero-API-key staged patterns and direct API/CLI examples.
         """
 
         from . import core, llm, orchestrate, utils
@@ -282,15 +335,22 @@ def _core_py(name: str) -> str:
 def _llm_py(name: str) -> str:
     return f'''\
         """
-        {_title(name)} SDK — LLM-powered operations.
+        {_title(name)} SDK — Intelligence operations (keyless staged + direct/CLI).
+
+        Supports two seamless execution paths sharing identical prompts & parsers:
+          1. Keyless Staged Mode (default inside agent harnesses — zero API keys):
+             prepare_classify_jobs(...) -> host agent or parallel subagents solve shards
+             -> apply_classify_results(...)
+          2. Direct / CLI / Custom Callable Mode:
+             classify_item(..., client=...) / classify_many(..., client=...)
 
         Rules:
-          - Each LLM-calling function owns ONE _PROMPT_* constant at module level
+          - Each LLM operation owns ONE _PROMPT_* constant at module level
           - Prompts are templates with {{variable}} placeholders, never f-strings in bodies
-          - Returns typed dataclass or Pydantic v2 results (or None on failure)
-          - Every single-item LLM operation has a resilient _many() batch variant
+          - Share one parser (parse_*_result) across staged and direct modes
+          - Propagate LLMConfigError / StagedExecutionRequired loudly in *_many()
 
-        TODO: Replace placeholder functions with domain-specific LLM operations.
+        TODO: Replace placeholder functions with domain-specific intelligence operations.
         """
 
         from __future__ import annotations
@@ -298,13 +358,15 @@ def _llm_py(name: str) -> str:
         from concurrent.futures import ThreadPoolExecutor
         from dataclasses import dataclass
         import json
+        from pathlib import Path
         from typing import Any
 
-        from .utils import call_llm, parse_json_robust
+        from . import orchestrate
+        from .utils import LLMConfigError, call_llm, parse_json_robust
 
 
         # ---------------------------------------------------------------------------
-        # Prompts — ONE constant per LLM-calling function, at module level
+        # Prompts & Schemas — ONE _PROMPT_* constant per operation, at module level
         # ---------------------------------------------------------------------------
 
         _PROMPT_CLASSIFY = """\\
@@ -312,6 +374,17 @@ def _llm_py(name: str) -> str:
         Return JSON only (no markdown): {{{{"category": "<choice>", "confidence": <0.0-1.0>, "reason": "<one sentence>"}}}}
         Return {{{{"category": "unknown", "confidence": 0.0, "reason": "cannot classify"}}}} if unsure.
         Item: {{item}}"""
+
+        _CLASSIFY_SCHEMA: dict[str, Any] = {{
+            "type": "object",
+            "properties": {{
+                "category": {{"type": "string"}},
+                "confidence": {{"type": "number", "minimum": 0.0, "maximum": 1.0}},
+                "reason": {{"type": "string"}},
+            }},
+            "required": ["category", "confidence", "reason"],
+            "additionalProperties": False,
+        }}
 
 
         _PROMPT_SUMMARIZE = """\\
@@ -321,7 +394,7 @@ def _llm_py(name: str) -> str:
 
 
         # ---------------------------------------------------------------------------
-        # Result Types
+        # Result Types & Shared Parsers
         # ---------------------------------------------------------------------------
 
         @dataclass
@@ -331,36 +404,16 @@ def _llm_py(name: str) -> str:
             reason: str
 
 
-        # ---------------------------------------------------------------------------
-        # Functions
-        # ---------------------------------------------------------------------------
-
-        def classify_item(
-            item: str,
-            categories: list[str],
-            client: Any = None,
-        ) -> ClassifyResult | None:
-            """Classify an item into one of the provided categories.
+        def parse_classify_result(raw: Any) -> ClassifyResult | None:
+            """Parse raw LLM text or dict into a typed ClassifyResult.
 
             Args:
-                item: Text content to classify.
-                categories: List of valid category labels.
-                client: Optional LLM client (uses default env-var client if None).
+                raw: Raw JSON string or pre-parsed dict from API, CLI, or staged shard.
 
             Returns:
-                ClassifyResult with category, confidence, reason. None on failure.
-
-            Example:
-                result = classify_item("Revenue grew 20%", ["positive", "negative", "neutral"])
+                ClassifyResult on valid payload, None otherwise.
             """
-            prompt = _PROMPT_CLASSIFY.format(
-                categories=", ".join(categories),
-                item=item,
-            )
-            raw = call_llm(prompt, client=client)
-            if raw is None:
-                return None
-            data = parse_json_robust(raw)
+            data = parse_json_robust(raw) if isinstance(raw, str) else raw
             if not isinstance(data, dict):
                 return None
             try:
@@ -373,19 +426,121 @@ def _llm_py(name: str) -> str:
                 return None
 
 
+        # ---------------------------------------------------------------------------
+        # Keyless Staged Entry Points (Host Agent / Parallel Subagents)
+        # ---------------------------------------------------------------------------
+
+        def prepare_classify_jobs(
+            items: list[str],
+            categories: list[str],
+            batch_dir: Path = Path(".tac_state/jobs/classify"),
+            shard_size: int = 15,
+            item_ids: list[str] | None = None,
+        ) -> Path:
+            """Stage classification jobs into disjoint shard files for keyless execution.
+
+            Args:
+                items: List of texts to classify.
+                categories: Valid category labels.
+                batch_dir: Directory where manifest.json and shard_<k>.json are written.
+                shard_size: Maximum number of items per shard file.
+                item_ids: Optional stable IDs aligned 1:1 with items.
+
+            Returns:
+                Path to the staged manifest.json file.
+            """
+            if item_ids is not None and len(item_ids) != len(items):
+                raise ValueError("item_ids must match the length of items")
+            ids = item_ids or [str(i) for i in range(len(items))]
+            jobs = [
+                orchestrate.JobItem(
+                    id=job_id,
+                    prompt=_PROMPT_CLASSIFY.format(
+                        categories=", ".join(categories),
+                        item=text,
+                    ),
+                    metadata={{"index": idx}},
+                )
+                for idx, (job_id, text) in enumerate(zip(ids, items))
+            ]
+            return orchestrate.stage_job_shards(
+                jobs=jobs,
+                operation="classify_item",
+                schema=_CLASSIFY_SCHEMA,
+                batch_dir=batch_dir,
+                shard_size=shard_size,
+            )
+
+
+        def apply_classify_results(
+            batch_dir: Path = Path(".tac_state/jobs/classify"),
+        ) -> tuple[list[ClassifyResult | None], list[str]]:
+            """Load and validate staged classification shard outputs into typed results.
+
+            Args:
+                batch_dir: Directory containing manifest.json and results_<k>.json files.
+
+            Returns:
+                Tuple of (results aligned 1:1 with manifest job_ids, missing_or_invalid_ids).
+            """
+            manifest = orchestrate.load_job_manifest(batch_dir)
+            raw_by_id = orchestrate.load_result_shards(batch_dir)
+
+            results: list[ClassifyResult | None] = []
+            failed_ids: list[str] = []
+            for job_id in manifest["job_ids"]:
+                parsed = parse_classify_result(raw_by_id.get(job_id))
+                results.append(parsed)
+                if parsed is None:
+                    failed_ids.append(job_id)
+            return results, failed_ids
+
+
+        # ---------------------------------------------------------------------------
+        # Direct / CLI / Custom Callable Entry Points
+        # ---------------------------------------------------------------------------
+
+        def classify_item(
+            item: str,
+            categories: list[str],
+            client: Any = None,
+        ) -> ClassifyResult | None:
+            """Classify an item into one of the provided categories.
+
+            Args:
+                item: Text content to classify.
+                categories: List of valid category labels.
+                client: Optional API client or callable backend (uses TAC_BACKEND if None).
+
+            Returns:
+                ClassifyResult with category, confidence, reason. None on parse/runtime failure.
+
+            Example:
+                result = classify_item("Revenue grew 20%", ["positive", "negative", "neutral"])
+            """
+            prompt = _PROMPT_CLASSIFY.format(
+                categories=", ".join(categories),
+                item=item,
+            )
+            raw = call_llm(prompt, client=client)
+            if raw is None:
+                return None
+            return parse_classify_result(raw)
+
+
         def classify_many(
             items: list[str],
             categories: list[str],
             concurrency: int = 8,
             client: Any = None,
         ) -> list[ClassifyResult | None]:
-            """Batch-classify items using thread-pool concurrency with graceful degradation.
+            """Batch-classify items concurrently; propagates LLMConfigError/StagedExecutionRequired.
 
             Args:
                 items: List of texts to classify.
                 categories: List of valid category labels.
                 concurrency: Number of parallel LLM calls.
-                client: Optional LLM client (uses default if None).
+                client: Optional API client or callable backend (uses TAC_BACKEND if None).
 
             Returns:
                 List of ClassifyResult (or None for failed items), preserving input order.
@@ -399,6 +554,8 @@ def _llm_py(name: str) -> str:
             def _safe_classify(text: str) -> ClassifyResult | None:
                 try:
                     return classify_item(text, categories, client=client)
+                except LLMConfigError:
+                    raise
                 except Exception:
                     return None
 
@@ -415,7 +572,7 @@ def _llm_py(name: str) -> str:
 
             Args:
                 items: List of item dicts to summarize.
-                client: Optional LLM client (uses default if None).
+                client: Optional API client or callable backend (uses TAC_BACKEND if None).
 
             Returns:
                 Summary string, or None on failure.
@@ -433,10 +590,13 @@ def _llm_py(name: str) -> str:
 def _orchestrate_py(name: str) -> str:
     return f'''\
         """
-        {_title(name)} SDK — Agentic orchestration layer.
+        {_title(name)} SDK — Agentic orchestration & keyless job-shard staging layer.
 
-        Provides TaskState, atomic filesystem-based state persistence, and
-        run_task_loop / resume_task_loop for multi-turn agentic workflows.
+        Provides:
+          - TaskState, atomic save_state/load_state, run_task_loop, resume_task_loop
+          - Disjoint job-shard staging (JobItem, stage_job_shards, load_job_manifest,
+            load_result_shards, missing_job_ids) so host agents and parallel subagents
+            can solve LLM steps with zero external API keys and zero write contention.
         """
 
         from __future__ import annotations
@@ -447,7 +607,7 @@ def _orchestrate_py(name: str) -> str:
         from dataclasses import dataclass, field
         from datetime import datetime, timezone
         from pathlib import Path
-        from typing import Callable
+        from typing import Any, Callable
 
 
         DOMAIN_NAME = "{name}"
@@ -456,6 +616,21 @@ def _orchestrate_py(name: str) -> str:
         def _utcnow() -> str:
             return datetime.now(timezone.utc).isoformat()
 
+
+        def _atomic_write_json(path: Path, payload: Any) -> Path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = path.with_suffix(path.suffix + ".tmp")
+            tmp_file.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp_file.replace(path)
+            return path
+
+
+        # ---------------------------------------------------------------------------
+        # Multi-Turn TaskState
+        # ---------------------------------------------------------------------------
 
         @dataclass
         class TaskState:
@@ -482,17 +657,8 @@ def _orchestrate_py(name: str) -> str:
             Returns:
                 Path to the saved state.json file.
             """
-            task_dir = state_dir / state.task_id
-            task_dir.mkdir(parents=True, exist_ok=True)
-
-            state_file = task_dir / "state.json"
-            tmp_file = task_dir / "state.json.tmp"
-            tmp_file.write_text(
-                json.dumps(dataclasses.asdict(state), indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-            tmp_file.replace(state_file)
-            return state_file
+            state_file = state_dir / state.task_id / "state.json"
+            return _atomic_write_json(state_file, dataclasses.asdict(state))
 
 
         def load_state(state_dir: Path, task_id: str) -> TaskState | None:
@@ -603,6 +769,158 @@ def _orchestrate_py(name: str) -> str:
             state.updated_at = _utcnow()
             save_state(state, state_dir)
             return state
+
+
+        # ---------------------------------------------------------------------------
+        # Keyless Disjoint Job-Shard Staging (Host Agent / Parallel Subagents)
+        # ---------------------------------------------------------------------------
+
+        @dataclass
+        class JobItem:
+            """One unit of staged intelligence work for a host agent or subagent."""
+            id: str
+            prompt: str
+            metadata: dict[str, Any] = field(default_factory=dict)
+
+
+        def stage_job_shards(
+            jobs: list[JobItem],
+            operation: str,
+            schema: dict[str, Any],
+            batch_dir: Path,
+            shard_size: int = 15,
+            system: str | None = None,
+        ) -> Path:
+            """Write a manifest and disjoint shard_<k>.json files for keyless execution.
+
+            Each shard pairs an input file (`shard_<k>.json`) with a dedicated output file
+            (`results_<k>.json`) so parallel subagents can write without lock contention.
+
+            Args:
+                jobs: Ordered list of JobItem objects to stage.
+                operation: Name of the SDK operation (e.g., "classify_item").
+                schema: JSON Schema each job result must satisfy.
+                batch_dir: Output directory for manifest.json and shard files.
+                shard_size: Maximum number of jobs per shard (must be >= 1).
+                system: Optional system instruction shared across all jobs.
+
+            Returns:
+                Path to the written manifest.json file.
+            """
+            if shard_size < 1:
+                raise ValueError(f"shard_size must be >= 1, got {{shard_size}}")
+
+            batch_dir = Path(batch_dir)
+            batch_dir.mkdir(parents=True, exist_ok=True)
+
+            shards_meta: list[dict[str, Any]] = []
+            for shard_idx, start in enumerate(range(0, len(jobs), shard_size)):
+                chunk = jobs[start:start + shard_size]
+                input_name = f"shard_{{shard_idx}}.json"
+                output_name = f"results_{{shard_idx}}.json"
+                shard_payload = {{
+                    "shard_index": shard_idx,
+                    "operation": operation,
+                    "system": system,
+                    "schema": schema,
+                    "output_file": output_name,
+                    "output_format": '{{"results": [{{"id": "<job_id>", "result": <object matching schema>}}]}}',
+                    "jobs": [dataclasses.asdict(j) for j in chunk],
+                }}
+                _atomic_write_json(batch_dir / input_name, shard_payload)
+                shards_meta.append({{
+                    "shard_index": shard_idx,
+                    "input_file": input_name,
+                    "output_file": output_name,
+                    "job_ids": [j.id for j in chunk],
+                    "count": len(chunk),
+                }})
+
+            manifest = {{
+                "domain": DOMAIN_NAME,
+                "operation": operation,
+                "system": system,
+                "schema": schema,
+                "total_jobs": len(jobs),
+                "shard_size": shard_size,
+                "shard_count": len(shards_meta),
+                "job_ids": [j.id for j in jobs],
+                "shards": shards_meta,
+                "created_at": _utcnow(),
+            }}
+            return _atomic_write_json(batch_dir / "manifest.json", manifest)
+
+
+        def load_job_manifest(batch_dir: Path) -> dict[str, Any]:
+            """Load and return manifest.json from a staged job batch directory.
+
+            Args:
+                batch_dir: Directory previously created by stage_job_shards().
+
+            Returns:
+                Parsed manifest dict.
+            """
+            manifest_path = Path(batch_dir) / "manifest.json"
+            if not manifest_path.exists():
+                raise FileNotFoundError(f"No job manifest found at {{manifest_path}}")
+            return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+        def load_result_shards(batch_dir: Path) -> dict[str, Any]:
+            """Merge all completed results_<k>.json shard files into a job_id -> result map.
+
+            Accepts any of three common agent output shapes per shard file:
+              - {{"results": [{{"id": "...", "result": ...}}, ...]}}
+              - [{{"id": "...", "result": ...}}, ...]
+              - {{"<job_id>": <result>, ...}}
+
+            Args:
+                batch_dir: Directory containing manifest.json and results_<k>.json files.
+
+            Returns:
+                Dict mapping job_id -> raw result object.
+            """
+            batch_dir = Path(batch_dir)
+            manifest = load_job_manifest(batch_dir)
+            merged: dict[str, Any] = {{}}
+
+            for shard in manifest.get("shards", []):
+                out_path = batch_dir / shard["output_file"]
+                if not out_path.exists():
+                    continue
+                payload = json.loads(out_path.read_text(encoding="utf-8"))
+                entries: list[Any] | None = None
+                if isinstance(payload, dict) and isinstance(payload.get("results"), list):
+                    entries = payload["results"]
+                elif isinstance(payload, list):
+                    entries = payload
+                elif isinstance(payload, dict):
+                    for k, v in payload.items():
+                        merged[str(k)] = v
+
+                if entries is not None:
+                    for entry in entries:
+                        if isinstance(entry, dict) and "id" in entry:
+                            merged[str(entry["id"])] = entry.get("result")
+
+            return merged
+
+
+        def missing_job_ids(batch_dir: Path) -> list[str]:
+            """Return expected manifest job IDs that are missing or null in result shards.
+
+            Args:
+                batch_dir: Directory containing manifest.json and results_<k>.json files.
+
+            Returns:
+                Ordered list of missing or null job IDs.
+            """
+            manifest = load_job_manifest(batch_dir)
+            results = load_result_shards(batch_dir)
+            return [
+                job_id for job_id in manifest.get("job_ids", [])
+                if job_id not in results or results[job_id] is None
+            ]
         '''
 
 
@@ -611,16 +929,26 @@ def _utils_py() -> str:
         """
         Task as Code (TaC) — Shared utilities.
 
-        Provider-agnostic LLM caller (Anthropic, OpenAI Responses API + compatible
-        base_url, Google Gemini), robust JSON parsing, retry, and collection helpers.
+        Provides:
+          - Pluggable call_llm supporting:
+              * Injectable callables (tests, MCP sampling/createMessage, custom wrappers)
+              * Keyless staged mode guidance (StagedExecutionRequired)
+              * Optional headless harness CLI adapter (TAC_BACKEND=cli: claude / codex / gemini)
+              * Direct provider APIs (Anthropic Messages, OpenAI Responses API + OPENAI_BASE_URL, Gemini)
+          - Robust JSON parsing (objects and arrays), retry, batch, dedupe_by, flatten.
+
         All utilities are standalone (zero dependencies on other SDK modules).
         """
 
         from __future__ import annotations
 
+        import inspect
         import json
         import os
         import random
+        import shlex
+        import shutil
+        import subprocess
         import sys
         import time
         from typing import Any, Iterator, TypeVar
@@ -635,10 +963,15 @@ def _utils_py() -> str:
         DEFAULT_MODEL_ANTHROPIC = os.environ.get("TAC_ANTHROPIC_MODEL", "claude-sonnet-4-6")
         DEFAULT_MODEL_OPENAI = os.environ.get("TAC_OPENAI_MODEL", "gpt-5-mini")
         DEFAULT_MODEL_GEMINI = os.environ.get("TAC_GEMINI_MODEL", "gemini-2.5-flash")
+        DEFAULT_CLI_TIMEOUT = float(os.environ.get("TAC_CLI_TIMEOUT", "120"))
 
 
         class LLMConfigError(RuntimeError):
-            """Raised when no LLM API key is configured or client type is unsupported."""
+            """Raised when LLM backend configuration is missing or unsupported."""
+
+
+        class StagedExecutionRequired(LLMConfigError):
+            """Raised when running keyless so agent harnesses use prepare_*_jobs / apply_*_results."""
 
 
         def _extract_anthropic_text(resp: Any) -> str | None:
@@ -653,6 +986,102 @@ def _utils_py() -> str:
             return "\\n".join(parts) if parts else None
 
 
+        def _invoke_callable_backend(
+            fn: Any,
+            prompt: str,
+            model: str | None,
+            system: str | None,
+            max_tokens: int,
+            temperature: float | None,
+        ) -> str | None:
+            """Invoke an injectable callable client (test stub, MCP sampling callback, etc.)."""
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            optional_args = {
+                "model": model,
+                "system": system,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+            call_kwargs = {
+                k: v for k, v in optional_args.items()
+                if accepts_kwargs or k in params
+            }
+            result = fn(prompt, **call_kwargs)
+            return result if result is None or isinstance(result, str) else str(result)
+
+
+        def _resolve_cli_command(model: str | None) -> list[str]:
+            """Resolve a headless harness CLI command for TAC_BACKEND=cli."""
+            custom = os.environ.get("TAC_CLI_CMD")
+            if custom:
+                return shlex.split(custom)
+
+            if shutil.which("claude"):
+                cmd = ["claude", "-p"]
+                if model:
+                    cmd.extend(["--model", model])
+                return cmd
+            if shutil.which("codex"):
+                cmd = ["codex", "exec", "-"]
+                if model:
+                    cmd.extend(["-m", model])
+                return cmd
+            if shutil.which("gemini"):
+                cmd = ["gemini", "-p", ""]
+                if model:
+                    cmd.extend(["-m", model])
+                return cmd
+
+            raise LLMConfigError(
+                "TAC_BACKEND=cli requested, but no supported CLI (claude, codex, gemini) "
+                "was found on PATH and TAC_CLI_CMD is unset."
+            )
+
+
+        def _call_harness_cli(
+            prompt: str,
+            model: str | None = None,
+            system: str | None = None,
+            timeout: float = DEFAULT_CLI_TIMEOUT,
+        ) -> str | None:
+            """Invoke a local authenticated harness CLI without needing a separate API key."""
+            cmd = _resolve_cli_command(model)
+            full_prompt = f"{system}\\n\\n{prompt}" if system else prompt
+            env = dict(os.environ)
+            # Clear common nested-session guard vars only when explicitly opting into CLI mode
+            env.pop("CLAUDECODE", None)
+
+            proc = subprocess.run(
+                cmd,
+                input=full_prompt,
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                env=env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout).strip()
+                raise RuntimeError(f"CLI backend {cmd[0]!r} failed (exit {proc.returncode}): {err[:300]}")
+            out = proc.stdout.strip()
+            return out or None
+
+
+        def _has_api_credentials() -> bool:
+            return any(
+                os.environ.get(var)
+                for var in (
+                    "ANTHROPIC_API_KEY",
+                    "OPENAI_API_KEY",
+                    "OPENAI_BASE_URL",
+                    "GEMINI_API_KEY",
+                    "GOOGLE_API_KEY",
+                )
+            )
+
+
         def call_llm(
             prompt: str,
             model: str | None = None,
@@ -660,36 +1089,88 @@ def _utils_py() -> str:
             max_tokens: int = 1024,
             temperature: float | None = None,
             system: str | None = None,
+            backend: str | None = None,
         ) -> str | None:
-            """Call an LLM with a prompt, auto-detecting provider from environment variables.
+            """Call an LLM using a pluggable backend (callable, staged, cli, or direct api).
 
-            Provider detection order:
-              1. Use `client` if provided
-              2. ANTHROPIC_API_KEY -> anthropic.Anthropic()
-              3. OPENAI_API_KEY / OPENAI_BASE_URL -> openai.OpenAI() (Responses API)
-              4. GEMINI_API_KEY / GOOGLE_API_KEY -> google.genai.Client()
-
-            Model resolution order:
-              `model` arg -> TAC_MODEL env var -> provider-specific default.
+            Backend resolution (`backend` arg -> `TAC_BACKEND` env -> "auto"):
+              - If `client` is callable -> invoked directly (test stub / MCP sampling / wrapper)
+              - "staged" -> raises StagedExecutionRequired (use prepare_*_jobs / apply_*_results)
+              - "cli"    -> invokes local harness CLI (TAC_CLI_CMD or claude / codex / gemini)
+              - "api"    -> requires provider SDK client / API key
+              - "auto"   -> uses API key if set, else TAC_CLI_CMD if set, else raises
+                            StagedExecutionRequired so agent harnesses run keyless staged mode
 
             Args:
                 prompt: User message content.
-                model: Model identifier override.
-                client: Pre-initialized LLM client (overrides env detection).
+                model: Model identifier override (falls back to TAC_MODEL env var).
+                client: Pre-initialized provider client OR callable backend.
                 max_tokens: Maximum output tokens in the response.
                 temperature: Optional sampling temperature (omit for reasoning models).
                 system: Optional system / developer instruction prompt.
+                backend: Optional backend override ("auto" | "staged" | "cli" | "api").
 
             Returns:
                 Response text string, or None on transient runtime failure.
 
             Raises:
-                LLMConfigError: If no API key is configured or client type is unsupported.
+                StagedExecutionRequired: When running keyless in staged/auto mode.
+                LLMConfigError: If backend configuration or client type is invalid.
             """
-            if client is None:
-                client = _get_default_client()
-
             resolved_model = model or os.environ.get("TAC_MODEL")
+
+            if client is not None and callable(client):
+                try:
+                    return _invoke_callable_backend(
+                        client,
+                        prompt=prompt,
+                        model=resolved_model,
+                        system=system,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                    )
+                except LLMConfigError:
+                    raise
+                except Exception as e:
+                    print(f"[call_llm] Callable backend error: {e}", file=sys.stderr)
+                    return None
+
+            resolved_backend = (backend or os.environ.get("TAC_BACKEND", "auto")).strip().lower()
+            if resolved_backend not in ("auto", "staged", "cli", "api"):
+                raise LLMConfigError(
+                    f"Unsupported TAC_BACKEND={resolved_backend!r}. Expected auto, staged, cli, or api."
+                )
+
+            if client is None:
+                if resolved_backend == "staged":
+                    raise StagedExecutionRequired(
+                        "TAC_BACKEND=staged is active. Use llm.prepare_*_jobs() -> host agent "
+                        "or parallel subagents -> llm.apply_*_results() for zero-API-key execution."
+                    )
+                if resolved_backend == "cli":
+                    try:
+                        return _call_harness_cli(prompt, model=resolved_model, system=system)
+                    except LLMConfigError:
+                        raise
+                    except Exception as e:
+                        print(f"[call_llm] CLI backend error: {e}", file=sys.stderr)
+                        return None
+                if resolved_backend == "auto" and not _has_api_credentials():
+                    if os.environ.get("TAC_CLI_CMD"):
+                        try:
+                            return _call_harness_cli(prompt, model=resolved_model, system=system)
+                        except LLMConfigError:
+                            raise
+                        except Exception as e:
+                            print(f"[call_llm] CLI backend error: {e}", file=sys.stderr)
+                            return None
+                    raise StagedExecutionRequired(
+                        "No LLM API key configured. Inside an agent harness (Claude Code, "
+                        "Antigravity, Codex, Cursor), use keyless staged mode: "
+                        "llm.prepare_*_jobs() -> host agent/subagents -> llm.apply_*_results(), "
+                        "pass a callable client=fn, set TAC_BACKEND=cli, or set an API key."
+                    )
+                client = _get_default_client()
 
             try:
                 module = type(client).__module__.split(".")[0]
@@ -746,7 +1227,7 @@ def _utils_py() -> str:
 
 
         def _get_default_client() -> Any:
-            """Auto-detect and return an LLM client from environment variables."""
+            """Auto-detect and return a direct provider API client from environment variables."""
             if os.environ.get("ANTHROPIC_API_KEY"):
                 try:
                     import anthropic
@@ -780,7 +1261,7 @@ def _utils_py() -> str:
 
             raise LLMConfigError(
                 "No LLM API key found. Set ANTHROPIC_API_KEY, OPENAI_API_KEY "
-                "(or OPENAI_BASE_URL), or GEMINI_API_KEY."
+                "(or OPENAI_BASE_URL), or GEMINI_API_KEY — or use keyless staged mode."
             )
 
 
@@ -806,7 +1287,6 @@ def _utils_py() -> str:
             if not text:
                 return None
 
-            # Attempt 1: direct parse
             try:
                 parsed = json.loads(text)
                 if isinstance(parsed, (dict, list)):
@@ -814,7 +1294,6 @@ def _utils_py() -> str:
             except json.JSONDecodeError:
                 pass
 
-            # Attempt 2: strip markdown fences
             stripped = text.strip()
             for fence in ("```json", "```"):
                 if stripped.startswith(fence):
@@ -828,11 +1307,8 @@ def _utils_py() -> str:
                     except json.JSONDecodeError:
                         pass
 
-            # Attempt 3: raw_decode starting at earliest '{' or '[' candidate positions
             decoder = json.JSONDecoder()
-            candidates = [
-                idx for idx, ch in enumerate(text) if ch in ("{", "[")
-            ]
+            candidates = [idx for idx, ch in enumerate(text) if ch in ("{", "[")]
             for idx in candidates:
                 try:
                     parsed, _ = decoder.raw_decode(text, idx)
@@ -932,14 +1408,57 @@ def _utils_py() -> str:
         '''
 
 
-def _simple_usage(name: str, pkg: str) -> str:
+def _simple_usage(name: str, pkg: str, include_llm: bool = True) -> str:
     title = _title(name)
+    if not include_llm:
+        return f'''\
+            """
+            {title} SDK — Simple Core-Only usage example (zero external LLM API keys).
+
+            Run: python3 examples/simple_usage.py
+            """
+
+            from __future__ import annotations
+
+            import sys
+            from pathlib import Path
+
+            sys.path.insert(0, str(Path(__file__).parent.parent))
+
+            from {pkg} import core
+
+
+            def main() -> None:
+                print("=== {title} SDK — Core-Only Usage ===\\n")
+
+                items = [
+                    {{"id": "1", "content": "Revenue increased 20%", "status": "active", "score": 0.92}},
+                    {{"id": "1", "content": "Duplicate record", "status": "active", "score": 0.92}},
+                    {{"id": "2", "content": "Supply delay reported", "status": "active", "score": 0.65}},
+                    {{"id": "3", "content": "Archived notice", "status": "archived", "score": 0.10}},
+                ]
+
+                deduped = core.dedupe_by(items, key="id")
+                active = core.filter_items(deduped, {{"status": "active"}})
+                ranked = core.score_items(active, score_field="score")
+
+                for item in ranked:
+                    print(f"  [{{item['score']:.2f}}] {{item['id']}}: {{item['content']}}")
+
+                print("\\n✓ Core-Only usage complete (host agent synthesizes directly from stdout)")
+
+
+            if __name__ == "__main__":
+                main()
+            '''
     return f'''\
         """
-        {title} SDK — Simple stateless usage example.
+        {title} SDK — Simple stateless usage example (Direct API or Headless CLI mode).
 
-        Demonstrates single-turn use of core and llm primitives.
-        Run: ANTHROPIC_API_KEY=<key> python3 examples/simple_usage.py
+        For Zero-API-Key execution inside an agent harness, see examples/staged_usage.py.
+        Run:
+            TAC_BACKEND=cli python3 examples/simple_usage.py
+            # or: ANTHROPIC_API_KEY=<key> python3 examples/simple_usage.py
         """
 
         from __future__ import annotations
@@ -947,7 +1466,6 @@ def _simple_usage(name: str, pkg: str) -> str:
         import sys
         from pathlib import Path
 
-        # Add parent dir to path for direct script execution
         sys.path.insert(0, str(Path(__file__).parent.parent))
 
         from {pkg} import core, llm
@@ -956,7 +1474,6 @@ def _simple_usage(name: str, pkg: str) -> str:
         def main() -> None:
             print("=== {title} SDK — Simple Usage ===\\n")
 
-            # Step 1: Fetch raw items (replace with real domain source)
             print("Step 1: Fetching items...")
             items = [
                 {{"id": "1", "content": "This quarter revenue increased significantly"}},
@@ -965,12 +1482,10 @@ def _simple_usage(name: str, pkg: str) -> str:
             ]
             print(f"  Fetched {{len(items)}} items")
 
-            # Step 2: Deduplicate
             print("\\nStep 2: Deduplicating items...")
             items = core.dedupe_by(items, key="id")
             print(f"  {{len(items)}} items after deduplication")
 
-            # Step 3: LLM-powered classification
             print("\\nStep 3: Classifying items with LLM...")
             results = llm.classify_many(
                 [item["content"] for item in items],
@@ -978,7 +1493,6 @@ def _simple_usage(name: str, pkg: str) -> str:
                 concurrency=4,
             )
 
-            # Step 4: Display results
             print("\\nStep 4: Results:")
             for item, result in zip(items, results):
                 if result:
@@ -987,6 +1501,84 @@ def _simple_usage(name: str, pkg: str) -> str:
                     print(f"  [FAILED  ]       — {{item['id']}}")
 
             print("\\n✓ Simple usage complete")
+
+
+        if __name__ == "__main__":
+            main()
+        '''
+
+
+def _staged_usage(name: str, pkg: str) -> str:
+    title = _title(name)
+    return f'''\
+        """
+        {title} SDK — Zero-API-Key staged execution example (Host Agent / Parallel Subagents).
+
+        Demonstrates the full prepare -> solve shards -> apply loop with ZERO API keys.
+        Run: python3 examples/staged_usage.py
+        """
+
+        from __future__ import annotations
+
+        import json
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).parent.parent))
+
+        from {pkg} import core, llm, orchestrate
+
+
+        def main() -> None:
+            print("=== {title} SDK — Zero-API-Key Staged Usage ===\\n")
+
+            items = core.dedupe_by([
+                {{"id": "item-1", "content": "Quarterly revenue increased 24% YoY"}},
+                {{"id": "item-2", "content": "Major supplier shipment delayed by 3 weeks"}},
+                {{"id": "item-3", "content": "Routine compliance check completed on time"}},
+            ], key="id")
+
+            batch_dir = Path(".tac_state/jobs/example_classify")
+
+            # Step 1 (Python): Stage disjoint shards for host agent or parallel subagents
+            manifest_path = llm.prepare_classify_jobs(
+                [i["content"] for i in items],
+                categories=["positive", "negative", "neutral"],
+                batch_dir=batch_dir,
+                shard_size=2,
+                item_ids=[i["id"] for i in items],
+            )
+            manifest = orchestrate.load_job_manifest(batch_dir)
+            print(f"Step 1: Staged {{manifest['total_jobs']}} jobs across {{manifest['shard_count']}} shard(s)")
+            print(f"  Manifest: {{manifest_path}}")
+
+            # Step 2 (Simulated Host Agent / Parallel Subagents — zero external API key):
+            # In a real harness (Claude Code, Antigravity, Codex, Cursor), the agent or
+            # parallel subagents read shard_<k>.json and write results_<k>.json.
+            sample_answers = {{
+                "item-1": {{"category": "positive", "confidence": 0.96, "reason": "Strong YoY revenue growth."}},
+                "item-2": {{"category": "negative", "confidence": 0.91, "reason": "Supply chain delay."}},
+                "item-3": {{"category": "neutral", "confidence": 0.88, "reason": "Routine operational update."}},
+            }}
+            for shard in manifest["shards"]:
+                shard_results = [
+                    {{"id": jid, "result": sample_answers[jid]}}
+                    for jid in shard["job_ids"]
+                ]
+                (batch_dir / shard["output_file"]).write_text(
+                    json.dumps({{"results": shard_results}}, indent=2),
+                    encoding="utf-8",
+                )
+            print("Step 2: Completed disjoint shard result files (results_0.json, ...)")
+
+            # Step 3 (Python): Validate all shard outputs into typed ClassifyResult objects
+            results, failed_ids = llm.apply_classify_results(batch_dir)
+            print(f"Step 3: Validated {{len(results) - len(failed_ids)}}/{{len(results)}} items (failed={{failed_ids}})\\n")
+            for item, res in zip(items, results):
+                if res:
+                    print(f"  [{{res.category:8s}}] {{res.confidence:.2f}} — {{item['id']}}: {{res.reason}}")
+
+            print("\\n✓ Zero-API-key staged usage complete")
 
 
         if __name__ == "__main__":
@@ -1072,26 +1664,60 @@ def _agentic_usage(name: str, pkg: str) -> str:
         '''
 
 
-def _system_md(name: str, pkg: str) -> str:
+def _system_md(name: str, pkg: str, include_llm: bool = True) -> str:
     title = _title(name)
+    if not include_llm:
+        return f"""\
+            # {title} SDK — Control-Plane System Prompt (Core-Only / Zero API Keys)
+
+            You are an AI agent with access to the `{pkg}` deterministic Python library for
+            {name.replace('-', ' ')} tasks. No external LLM API keys are needed: use Python
+            for heavy data fetching, filtering, scoring, and state persistence, and perform
+            all reasoning and synthesis directly in your own context.
+
+            ## Available Modules
+
+            - `{pkg}.core` — Deterministic atomic operations (fetch, filter, dedupe, score)
+            - `{pkg}.orchestrate` — Multi-turn state management (`TaskState`, `run_task_loop`, `resume_task_loop`)
+            - `{pkg}.utils` — Collection & retry helpers (`parse_json_robust`, `retry`, `batch`, `dedupe_by`, `flatten`)
+
+            ## Available Functions
+
+            ### `{pkg}.core`
+            <!-- TODO: Update with domain-specific functions after implementing core.py -->
+            - `fetch_items(source, limit, filters, timeout)` -> `list[dict[str, Any]]`
+            - `filter_items(items, criteria)` -> `list[dict[str, Any]]`
+            - `dedupe_by(items, key)` -> `list[dict[str, Any]]`
+            - `score_items(items, score_field, reverse)` -> `list[dict[str, Any]]`
+
+            ### `{pkg}.orchestrate`
+            - `run_task_loop(goal, executor_fn, goal_met_fn, max_turns, state_dir)` -> `TaskState`
+            - `save_state(state, state_dir)` -> `Path`
+            - `load_state(state_dir, task_id)` -> `TaskState | None`
+            - `resume_task_loop(task_id, executor_fn, goal_met_fn, max_additional_turns, state_dir)` -> `TaskState`
+            """
     return f"""\
         # {title} SDK — Control-Plane System Prompt
 
         You are an AI agent with access to the `{pkg}` Python library providing
         composable primitives for {name.replace('-', ' ')} tasks.
 
-        ## How to Use This SDK
+        ## How to Use This SDK (Zero-API-Key First)
 
-        Generate Python code that imports and calls `{pkg}` functions inside an isolated
-        sandbox. Use `print()` to emit concise summaries you want to inspect. Write any
-        request-specific glue directly in Python.
+        1. **Keyless Staged Mode (Default in Agent Harnesses):** Run Python `core.*` to
+           fetch/filter/dedupe data, call `llm.prepare_*_jobs(...)` to write disjoint
+           `.tac_state/jobs/<batch>/shard_<k>.json` files, solve shards inline (small batch)
+           or via parallel subagents (large batch) into `results_<k>.json`, then call
+           `llm.apply_*_results(...)` to validate into typed objects.
+        2. **Direct / CLI Mode:** If `TAC_BACKEND=cli` or a provider API key is configured,
+           you may call `llm.classify_many(...)` / `llm.summarize_items(...)` directly.
 
         ## Available Modules
 
         - `{pkg}.core` — Deterministic atomic operations (fetch, filter, dedupe, score)
-        - `{pkg}.llm` — LLM-powered operations with module-level `_PROMPT_*` constants
-        - `{pkg}.orchestrate` — Multi-turn state management (`TaskState`, `run_task_loop`, `resume_task_loop`)
-        - `{pkg}.utils` — Shared helpers (`call_llm`, `parse_json_robust`, `retry`, `batch`, `dedupe_by`, `flatten`)
+        - `{pkg}.llm` — Staged keyless (`prepare_*_jobs` / `apply_*_results`) + direct/CLI ops
+        - `{pkg}.orchestrate` — `TaskState`, atomic persistence, and disjoint job-shard staging
+        - `{pkg}.utils` — Pluggable `call_llm` (`staged`/`cli`/`api`/callable), `parse_json_robust`, `retry`, `batch`, `dedupe_by`
 
         ## Available Functions
 
@@ -1104,6 +1730,8 @@ def _system_md(name: str, pkg: str) -> str:
 
         ### `{pkg}.llm`
         <!-- TODO: Update with domain-specific functions after implementing llm.py -->
+        - `prepare_classify_jobs(items, categories, batch_dir, shard_size, item_ids)` -> `Path`
+        - `apply_classify_results(batch_dir)` -> `tuple[list[ClassifyResult | None], list[str]]`
         - `classify_item(item, categories, client)` -> `ClassifyResult | None`
         - `classify_many(items, categories, concurrency, client)` -> `list[ClassifyResult | None]`
         - `summarize_items(items, client)` -> `str | None`
@@ -1113,65 +1741,26 @@ def _system_md(name: str, pkg: str) -> str:
         - `save_state(state, state_dir)` -> `Path`
         - `load_state(state_dir, task_id)` -> `TaskState | None`
         - `resume_task_loop(task_id, executor_fn, goal_met_fn, max_additional_turns, state_dir)` -> `TaskState`
+        - `stage_job_shards(jobs, operation, schema, batch_dir, shard_size, system)` -> `Path`
+        - `load_result_shards(batch_dir)` -> `dict[str, Any]`
+        - `missing_job_ids(batch_dir)` -> `list[str]`
 
-        ### `{pkg}.utils`
-        - `call_llm(prompt, model, client, max_tokens, temperature, system)` -> `str | None`
-        - `parse_json_robust(text)` -> `dict | list | None`
-        - `retry(fn, attempts, base_delay)` -> `Any`
-        - `batch(items, size)` -> `Iterator[list[T]]`
-        - `dedupe_by(items, key)` -> `list[dict[str, Any]]`
-        - `flatten(list_of_lists)` -> `list[T]`
-
-        ## Pattern: Single-Turn
+        ## Pattern: Keyless Staged (Host Agent / Parallel Subagents)
         ```python
+        from pathlib import Path
         from {pkg} import core, llm
 
-        items = core.fetch_items(source="...", limit=20)
-        items = core.dedupe_by(items, key="id")
-
-        results = llm.classify_many(
+        items = core.dedupe_by(core.fetch_items(source="...", limit=30), key="id")
+        batch_dir = Path(".tac_state/jobs/run1")
+        manifest = llm.prepare_classify_jobs(
             [i["content"] for i in items],
             categories=["category_a", "category_b"],
-            concurrency=8,
+            batch_dir=batch_dir,
+            shard_size=15,
+            item_ids=[i["id"] for i in items],
         )
-
-        for item, result in zip(items, results):
-            if result and result.confidence > 0.7:
-                print(f"{{item['id']}}: {{result.category}}")
-        ```
-
-        ## Pattern: Multi-Turn Agentic
-        ```python
-        from {pkg} import core, llm, orchestrate
-
-        def executor(state: orchestrate.TaskState) -> orchestrate.TaskState:
-            new_items = [
-                i for i in core.fetch_items("...", limit=10)
-                if i["id"] not in state.visited
-            ]
-            state.visited.extend(i["id"] for i in new_items)
-            classified = llm.classify_many([i["content"] for i in new_items], ["a", "b"])
-            state.results.extend([
-                {{**item, "category": r.category if r else None}}
-                for item, r in zip(new_items, classified)
-            ])
-            return state
-
-        final = orchestrate.run_task_loop(
-            goal="collect and classify 50 items",
-            executor_fn=executor,
-            goal_met_fn=lambda s: len(s.results) >= 50,
-            max_turns=10,
-        )
-        ```
-
-        ## State Management Cheatsheet
-        ```python
-        state.results    # list[dict] — accumulate JSON-serializable output here
-        state.visited    # list[str]  — track processed IDs for dedup
-        state.metadata   # dict       — domain-specific JSON-serializable data
-        state.turn       # int        — current turn (0-indexed)
-        state.task_id    # str        — resume via resume_task_loop(state.task_id, ...)
+        # Solve shard_<k>.json -> results_<k>.json via host agent or parallel subagents, then:
+        results, missing = llm.apply_classify_results(batch_dir)
         ```
         """
 
@@ -1201,24 +1790,38 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Optional Python package name (default: <task_name>_sdk)",
     )
+    parser.add_argument(
+        "--no-llm",
+        dest="no_llm",
+        action="store_true",
+        help="Scaffold a Core-Only SDK without llm.py (host agent performs all reasoning directly)",
+    )
     return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
     args = _parse_args(sys.argv[1:])
     out_dir = Path(args.output_dir) if args.output_dir else None
+    include_llm = not args.no_llm
 
     try:
-        sdk_path = scaffold(args.task_name, out_dir, package_name=args.package_name)
+        sdk_path = scaffold(
+            args.task_name,
+            out_dir,
+            package_name=args.package_name,
+            include_llm=include_llm,
+        )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
     pkg = args.package_name or _default_package_name(_normalize_task_name(args.task_name))
-    print(f"✓ Scaffolded SDK at: {sdk_path} (package: {pkg})")
+    mode_label = "Core-Only (--no-llm)" if not include_llm else "Full (Staged Keyless + CLI + API)"
+    print(f"✓ Scaffolded {mode_label} SDK at: {sdk_path} (package: {pkg})")
     print("\nNext steps:")
     print(f"  1. Implement {pkg}/core.py  — domain-specific deterministic primitives")
-    print(f"  2. Implement {pkg}/llm.py   — domain-specific LLM operations + _PROMPT_* constants")
+    if include_llm:
+        print(f"  2. Implement {pkg}/llm.py   — domain-specific prompts, prepare/apply & direct ops")
     print("  3. Update examples/         — replace placeholder logic with real domain examples")
     print("  4. Update prompts/system.md — replace TODO comments with real function inventory")
     print(f"  5. python3 scripts/gen_consumer_skill.py {sdk_path}")
