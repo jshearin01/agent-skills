@@ -78,7 +78,7 @@ Accepted
 
 ## Date
 
-2024-03-15
+2026-03-15
 
 ## Decision Makers
 
@@ -97,9 +97,9 @@ constraint.
 
 ## Decision
 
-We will use PostgreSQL 15 hosted on AWS RDS as the primary relational datastore for all
-structured data. We will use the managed RDS service (not self-hosted) to minimize
-operational burden.
+We will use PostgreSQL 17 (with a straightforward upgrade path to PostgreSQL 18) hosted on
+AWS RDS as the primary relational datastore for all structured data. We will use the managed
+RDS service (not self-hosted) to minimize operational burden.
 
 ## Alternatives Considered
 
@@ -116,7 +116,7 @@ application-level parsing. Less expressive query language for complex reports.
 Aurora migration is available as a future path when we need it.
 
 ### Option C (Chosen): PostgreSQL on AWS RDS
-**Description:** Standard PostgreSQL 15 on managed AWS RDS.
+**Description:** Standard PostgreSQL 17 on managed AWS RDS.
 **Pros:**
 - Team expertise reduces ramp-up and incident risk
 - JSONB support handles our semi-structured content needs without a separate store
@@ -146,7 +146,7 @@ Aurora migration is available as a future path when we need it.
 
 ## Related ADRs
 
-- ADR-004: Use Redis for Session Storage — offloads session data from PostgreSQL
+- ADR-004: Use Valkey (Redis-compatible) for Session Storage — offloads session data from PostgreSQL
 - ADR-007: Event Sourcing for Billing Domain — uses PostgreSQL but with append-only pattern
 ```
 
@@ -169,7 +169,7 @@ An ADR is a permanent record of a decision made at a point in time. Don't go bac
 ```markdown
 ## Status
 
-Superseded by ADR-012 (switched to Vue due to team hiring constraints, 2025-01-20)
+Superseded by ADR-012 (switched to Vue due to team hiring constraints, 2026-10-20)
 ```
 
 The old ADR remains. The history is preserved.
@@ -187,7 +187,7 @@ Every decision has tradeoffs. An ADR with only positive consequences in the "Con
 ### Naming Convention
 ```
 docs/adr/ADR-001-postgresql-primary-database.md
-docs/adr/ADR-002-redis-session-storage.md
+docs/adr/ADR-002-valkey-session-storage.md
 docs/adr/ADR-003-strangler-fig-for-legacy-api.md
 ```
 
@@ -203,9 +203,9 @@ Maintain `docs/adr/README.md` with a table of all ADRs:
 
 | # | Title | Status | Date |
 |---|---|---|---|
-| [ADR-001](ADR-001-postgresql-primary-database.md) | PostgreSQL as Primary Database | Accepted | 2024-03-15 |
-| [ADR-002](ADR-002-redis-session-storage.md) | Redis for Session Storage | Accepted | 2024-03-20 |
-| [ADR-003](ADR-003-event-driven-notifications.md) | Event-Driven Notifications | Superseded by ADR-008 | 2024-04-01 |
+| [ADR-001](ADR-001-postgresql-primary-database.md) | PostgreSQL as Primary Database | Accepted | 2026-03-15 |
+| [ADR-002](ADR-002-valkey-session-storage.md) | Valkey (Redis-compatible) for Session Storage | Accepted | 2026-03-20 |
+| [ADR-003](ADR-003-event-driven-notifications.md) | Event-Driven Notifications | Superseded by ADR-008 | 2026-04-01 |
 ```
 
 ### When to Write One

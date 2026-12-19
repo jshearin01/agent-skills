@@ -109,7 +109,7 @@ L1: In-Process Cache (fastest, smallest, per-instance)
     → Risk: inconsistency across instances. Use short TTL or pub/sub invalidation.
 
 L2: Distributed Cache (fast, larger, shared across instances)
-    → Redis or Memcached. ~millisecond latency.
+    → Valkey / Redis or Memcached. ~millisecond latency.
     → Use for: session data, computed results, API responses
     → This is your primary caching layer for most applications.
 
@@ -127,11 +127,12 @@ L3: CDN Cache (edge, largest, geographically distributed)
 
 **Recommendation**: Start with TTL-based (it covers 90% of cases). Add event-based invalidation only for data where staleness is unacceptable.
 
-### Redis Best Practices
+### Valkey / Redis Best Practices
+*(Note: **Valkey** is the Linux Foundation open-source, drop-in fork of Redis following Redis's 2024 license shift; both share the same operational patterns.)*
 - Set maxmemory and eviction policy (`allkeys-lru` for caches, `noeviction` for queues)
-- Use Redis Cluster for horizontal scaling beyond single-node capacity
+- Use Cluster mode for horizontal scaling beyond single-node capacity
 - Monitor memory usage, hit rate, and connection count
-- Don't use Redis as a primary database — it's a cache and a data structure store
+- Don't use Valkey/Redis as a primary database — it's a cache and a data structure store
 - Set TTL on ALL cache keys (avoid unbounded cache growth)
 - Use consistent hashing for client-side sharding
 - Target 95%+ cache hit ratio; investigate if below 90%
@@ -141,7 +142,7 @@ L3: CDN Cache (edge, largest, geographically distributed)
 ## 3. Performance Budgets & Monitoring
 
 ### Define Budgets Upfront
-Every system should have explicit performance budgets:
+Every system should have explicit performance budgets (using **Core Web Vitals** for frontend UX):
 
 | Metric | Acceptable | Warning | Critical |
 |---|---|---|---|
@@ -150,7 +151,9 @@ Every system should have explicit performance budgets:
 | API Response p99 | < 500ms | < 1s | > 2s |
 | Error Rate | < 0.1% | < 1% | > 5% |
 | Database Query | < 50ms | < 200ms | > 1s |
-| Page Load (TTI) | < 2s | < 4s | > 6s |
+| **LCP** (Largest Contentful Paint) | < 2.5s | 2.5s–4.0s | > 4.0s |
+| **INP** (Interaction to Next Paint) | < 200ms | 200ms–500ms | > 500ms |
+| **CLS** (Cumulative Layout Shift) | < 0.1 | 0.1–0.25 | > 0.25 |
 
 These are starting points — adjust for your specific use case. Real-time trading has different requirements than a content management system.
 
@@ -170,10 +173,11 @@ For every resource (CPU, memory, disk, network):
 
 ### Observability Stack Recommendation
 ```
-Metrics:    Prometheus + Grafana (or cloud-native: CloudWatch, Stackdriver)
-Logging:    Structured JSON logs → Loki or ELK (Elasticsearch + Logstash + Kibana)
-Tracing:    OpenTelemetry → Jaeger or Tempo
-Alerting:   PagerDuty or Opsgenie, triggered by Prometheus/Grafana alerts
+Metrics:    OpenTelemetry → Prometheus / VictoriaMetrics + Grafana
+            (or cloud-native: AWS CloudWatch, Google Cloud Monitoring)
+Logging:    Structured JSON logs → Loki, OpenSearch, ClickHouse, or Google Cloud Logging
+Tracing:    OpenTelemetry → Jaeger, Grafana Tempo, or Honeycomb
+Alerting:   PagerDuty, Incident.io, or Jira Service Management (triggered by SLO burn-rate alerts)
 Profiling:  Continuous profiling (Pyroscope, Parca) for production performance analysis
 ```
 
@@ -196,9 +200,9 @@ Move work off the critical path when:
 
 ### Pattern: Task Queue
 ```
-[Web Server] → enqueue job → [Queue (Redis/SQS/RabbitMQ)] → [Worker] → process
-                                                                ↓
-                                                     [Dead Letter Queue] (for failed jobs)
+[Web Server] → enqueue job → [Queue (Valkey/Redis/SQS/RabbitMQ)] → [Worker] → process
+                                                                        ↓
+                                                             [Dead Letter Queue] (for failed jobs)
 ```
 
 **Best Practices**:
@@ -209,16 +213,14 @@ Move work off the critical path when:
 - Monitor queue depth — growing queues mean workers can't keep up
 - Include job metadata (created_at, attempt_count, correlation_id)
 
-### Pattern: Event-Driven Processing
+### Pattern: Event-Driven Processing & Transactional Outbox
 ```
-[Service A] → publish event → [Event Bus (Kafka/SNS)] → [Service B]
-                                                       → [Service C]
-                                                       → [Service D]
+[Service A] → DB TX (state + outbox_events) → [CDC / Relay] → [Event Bus (Kafka/NATS/SNS)] → [Service B/C/D]
 ```
 
-Fan-out: one event triggers multiple consumers. Each consumer processes at its own pace.
+Fan-out: one event triggers multiple consumers. Use the **Transactional Outbox** (with CDC such as Debezium) so database commits and event emissions never drift on crash.
 
-### Pattern: Saga (Distributed Transaction)
+### Pattern: Saga & Durable Execution
 When an operation spans multiple services and you need all-or-nothing semantics:
 
 **Choreography** (event-based):
@@ -230,15 +232,15 @@ OrderService: hear StockReserved → confirm order
 ```
 Each service listens for events and acts. Compensation events handle failures (PaymentFailed → cancel order).
 
-**Orchestration** (coordinator-based):
+**Orchestration / Durable Execution** (preferred for complex multi-step workflows):
 ```
-SagaOrchestrator:
-  1. Tell OrderService: create order
-  2. Tell PaymentService: charge card
-  3. Tell InventoryService: reserve stock
-  4. If any step fails: call compensating actions in reverse order
+DurableWorkflow (Temporal / Restate / Cloudflare Workflows):
+  1. Activity: OrderService.createOrder()
+  2. Activity: PaymentService.chargeCard()
+  3. Activity: InventoryService.reserveStock()
+  4. If any step fails: run compensating activities in reverse order
 ```
-A central orchestrator directs the workflow. Easier to understand and debug, but the orchestrator is a single point of control.
+Durable execution engines persist every step's outcome automatically, surviving process crashes, deploys, and long waits without hand-rolled retry state machines.
 
 ---
 
@@ -284,13 +286,15 @@ The shard key determines how data is distributed. This is a **Type 1 decision** 
 
 ### Modern Alternatives to Manual Sharding
 Before implementing manual sharding, consider:
-- **Vitess**: MySQL-compatible sharding middleware (used by YouTube, Slack)
-- **Citus**: PostgreSQL extension for distributed tables
-- **CockroachDB**: Distributed SQL with automatic sharding
-- **PlanetScale**: Managed Vitess-based MySQL
-- **Aurora/Spanner**: Cloud-native distributed databases
+- **Citus**: PostgreSQL extension for distributed/sharded tables
+- **Neon**: Serverless PostgreSQL with separated storage/compute, autoscaling, and copy-on-write branching
+- **AWS Aurora & Aurora DSQL**: Cloud-native PostgreSQL/MySQL; **Aurora DSQL** provides serverless, active-active multi-region distributed PostgreSQL
+- **CockroachDB / Google Cloud Spanner**: Distributed SQL with automatic horizontal sharding and strong consistency
+- **PlanetScale**: Managed database platform offering both Vitess-backed **MySQL** and **PostgreSQL**
+- **Vitess**: Open-source **MySQL** sharding middleware (used by YouTube, Slack)
+- **Edge / Embedded SQLite** (**Turso/libSQL**, **Cloudflare D1**, **Litestream**): Database-per-tenant isolation at the edge when workloads partition cleanly by tenant
 
-These handle shard management, rebalancing, and cross-shard queries — complexity you'd otherwise build yourself.
+These handle shard management, rebalancing, and failover — complexity you'd otherwise build yourself.
 
 ---
 
@@ -354,8 +358,9 @@ Architecture decisions at scale are directly visible in the infrastructure bill.
 
 ### Principles
 - **Right-size resources**: Don't provision for peak when you can auto-scale. Reserved instances for baseline, spot/preemptible for burst.
-- **Hot/warm/cold data tiering**: Recent data in fast storage (SSD), historical data in cheap storage (S3, Glacier). This is the pattern OpenAI's ChatGPT team and many others use — hot data in PostgreSQL, cold data in S3 as Parquet files.
-- **Avoid egress costs**: Data transfer between regions and out of cloud is expensive. Co-locate services that communicate frequently.
-- **Cache aggressively**: A Redis cache hit costs ~1000x less than a database query at scale.
-- **Use serverless for bursty workloads**: Lambda/Cloud Functions for infrequent, variable-load tasks. Don't use serverless for steady-state high-throughput (it becomes more expensive).
+- **Hot/warm/cold data tiering**: Recent OLTP data in fast storage (PostgreSQL/SSD), analytical workloads in **ClickHouse** or **DuckDB**, and historical/lakehouse data in open **Apache Iceberg** tables (Parquet) on S3/R2 object storage.
+- **Avoid egress costs**: Data transfer between regions and out of cloud is expensive. Co-locate services that communicate frequently or use zero-egress object storage (e.g., Cloudflare R2) where appropriate.
+- **Cache aggressively**: A Valkey/Redis cache hit costs ~1000x less than a database query at scale.
+- **Match compute to traffic shape**: Use **AWS Lambda**, **Google Cloud Run / Cloud Run functions**, or edge compute (**Cloudflare Workers**, **Vercel Fluid Compute**) for bursty, latency-sensitive, or variable-load tasks. Move steady-state high-throughput workloads to reserved containers/VMs when unit economics invert.
+- **AI / LLM workload cost controls**: Structure prompts with static prefixes for provider **prompt caching** (50–90% input token savings), add **semantic caching** for repetitive queries, route simple tasks to smaller/faster models via an AI Gateway, and enforce per-tenant token/spend ceilings.
 - **Monitor and alert on spend**: Set billing alerts at 50%, 80%, and 100% of budget. Review the bill monthly.

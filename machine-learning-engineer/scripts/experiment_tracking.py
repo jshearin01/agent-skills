@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
 from pathlib import Path
@@ -27,6 +28,7 @@ import numpy as np
 import pandas as pd
 import yaml
 from mlflow.models import infer_signature
+from mlflow.tracking import MlflowClient
 from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -66,7 +68,7 @@ def get_dvc_hash(path: str) -> str:
 def load_params(config_path: str) -> dict:
     """Load hyperparameters from a YAML config file."""
     with open(config_path) as f:
-        return yaml.safe_load(f)
+        return yaml.safe_load(f) or {}
 
 
 def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray,
@@ -99,9 +101,10 @@ def train_and_log(
     data_path: str,
     register_model: bool = False,
     model_name: str = "MyModel",
+    model_alias: str | None = None,
 ) -> str:
     """
-    Train a model and log everything to MLflow.
+    Train a model and log everything to MLflow 3.x.
 
     Returns:
         The MLflow run ID.
@@ -154,26 +157,35 @@ def train_and_log(
             "cv_auc_std": cv_scores.std(),
         })
 
-        # 6. Log the feature list as an artifact
+        # 6. Log the feature list as an artifact using a safe temporary directory
         feature_info = {
             "features": list(X_train.columns),
             "n_features": X_train.shape[1],
         }
-        with open("/tmp/features.json", "w") as f:
-            json.dump(feature_info, f, indent=2)
-        mlflow.log_artifact("/tmp/features.json", artifact_path="metadata")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            features_path = Path(tmpdir) / "features.json"
+            features_path.write_text(json.dumps(feature_info, indent=2))
+            mlflow.log_artifact(str(features_path), artifact_path="metadata")
 
-        # 7. Register the model with signature
+        # 7. Log and optionally register the model with signature (MLflow 3.x `name="model"`)
         signature = infer_signature(X_train, pipeline.predict(X_train))
         input_example = X_train.head(5)
 
-        model_uri = mlflow.sklearn.log_model(
+        model_info = mlflow.sklearn.log_model(
             pipeline,
-            artifact_path="model",
+            name="model",
             signature=signature,
             input_example=input_example,
             registered_model_name=model_name if register_model else None,
-        ).model_uri
+        )
+
+        # Assign a Model Registry alias (e.g. "challenger" or "champion") instead of deprecated stages
+        if register_model and model_alias:
+            client = MlflowClient()
+            versions = client.search_model_versions(f"name='{model_name}' and run_id='{run.info.run_id}'")
+            if versions:
+                latest_version = max(versions, key=lambda v: int(v.version)).version
+                client.set_registered_model_alias(model_name, model_alias, latest_version)
 
         # 8. Print summary
         print(f"\n{'='*50}")
@@ -183,6 +195,7 @@ def train_and_log(
         print(f"  Val F1:       {val_metrics['val_f1']:.4f}")
         print(f"  CV AUC:       {cv_scores.mean():.4f} ± {cv_scores.std():.4f}")
         print(f"  Train time:   {train_time:.1f}s")
+        print(f"  Model URI:    {model_info.model_uri}")
         print(f"{'='*50}\n")
 
         return run.info.run_id
@@ -205,7 +218,7 @@ def hyperparameter_search(
         import optuna
         optuna.logging.set_verbosity(optuna.logging.WARNING)
     except ImportError:
-        print("Optuna not installed. Run: pip install optuna")
+        print("Optuna not installed. Run: uv add optuna")
         return {}
 
     def objective(trial):
@@ -262,8 +275,12 @@ def main():
                         help="Register model in MLflow Model Registry")
     parser.add_argument("--model-name", default="MyModel",
                         help="Registered model name (used if --register)")
+    parser.add_argument("--alias", default="challenger",
+                        help="Model Registry alias to assign when registering (e.g., challenger, champion)")
     parser.add_argument("--search", action="store_true",
                         help="Run hyperparameter search with Optuna")
+    parser.add_argument("--n-trials", type=int, default=30,
+                        help="Number of Optuna trials when --search is set")
     args = parser.parse_args()
 
     mlflow.set_tracking_uri(args.tracking_uri)
@@ -289,17 +306,19 @@ def main():
     )
     # ────────────────────────────────────────────────────────────────────────
 
+    # Build final model params and merge Optuna best_params directly into them
+    model_params = dict(params.get("model", {
+        "n_estimators": 200, "max_depth": 6, "random_state": 42, "n_jobs": -1
+    }))
+
     if args.search:
         best_params = hyperparameter_search(
             X_train, y_train, X_val, y_val,
             experiment_name=args.experiment,
+            n_trials=args.n_trials,
         )
-        params.update(best_params)
+        model_params.update(best_params)
 
-    # Build final pipeline
-    model_params = params.get("model", {
-        "n_estimators": 200, "max_depth": 6, "random_state": 42, "n_jobs": -1
-    })
     pipeline = Pipeline([
         ("model", RandomForestClassifier(**model_params))
     ])
@@ -313,6 +332,7 @@ def main():
         data_path="data/features/train.csv",
         register_model=args.register,
         model_name=args.model_name,
+        model_alias=args.alias if args.register else None,
     )
 
     print(f"Run ID: {run_id}")

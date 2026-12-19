@@ -1,12 +1,11 @@
 # PRD Anti-Patterns for LLM Coding Agents
 
-Common mistakes that lead to poor AI implementation outcomes and how to avoid them.
+Common mistakes that cause coding agents to drift, hallucinate requirements, or produce fragile code — and how to fix them.
 
 ## 1. Vague Requirements
 
 ### The Problem
-
-Vague requirements force the agent to make assumptions, leading to rework and iteration.
+Vague instructions force the agent to invent behavior and cause expensive rework.
 
 **❌ Bad Examples:**
 ```markdown
@@ -15,745 +14,361 @@ Vague requirements force the agent to make assumptions, leading to rework and it
 - "Fix the bugs"
 - "Add error handling"
 - "Make it secure"
-- "Optimize the code"
 - "Add tests"
 ```
 
-These provide zero actionable guidance. The agent doesn't know:
-- Better in what way?
-- Which performance aspect?
-- Which bugs?
-- What error scenarios?
-- Secure against what threats?
-- Optimize for what metric?
-- Test what functionality?
-
 ### The Solution
-
-Be specific about what, where, how, and why:
+Specify exact targets, thresholds, files, and verification commands:
 
 **✅ Good Examples:**
 ```markdown
-- "Refactor the getUserById function in @backend/services/user.ts to follow the Single Responsibility Principle by extracting database query logic into a separate repository layer"
-
-- "Optimize the /api/products endpoint to respond in <200ms by implementing database query result caching with Redis (5-minute TTL) and adding an index on the products.category column"
-
-- "Fix the race condition in payment processing where concurrent requests can create duplicate charges. Implement optimistic locking using the version column in the transactions table"
-
-- "Add error handling to the file upload endpoint: validate file size (<5MB), check MIME type (images only), handle S3 upload failures with retry logic (max 3 attempts with exponential backoff)"
-
-- "Implement rate limiting middleware using Redis to prevent brute force attacks: max 5 login attempts per IP per 15 minutes, return 429 status with Retry-After header"
-
-- "Add unit tests for the calculateDiscount function covering: 0% discount, 10% member discount, 25% promotional discount, and invalid coupon code (should throw ValidationError)"
+- "Refactor `getUserById` in `backend/services/user.ts` to move SQL queries into `backend/repositories/user-repository.ts`."
+- "Optimize `GET /api/products` to respond in <200ms (p95) using Valkey 8 / Redis 8 caching (5-minute TTL) and a PostgreSQL index on `products(category)`."
+- "Fix the race condition in payment processing where concurrent requests create duplicate charges by adding optimistic locking (`version` column) and an idempotency key."
+- "Add rate-limiting middleware backed by Valkey 8: max 5 login attempts per IP per 15 minutes, returning HTTP 429 with a `Retry-After` header."
+- "Add Vitest unit tests for `calculateDiscount` covering 0%, 10% member, 25% promo, and invalid coupon (`ValidationError`)."
 ```
+
+---
 
 ## 2. Assumed Context
 
 ### The Problem
-
-Assuming the agent knows your project conventions, patterns, or implicit knowledge.
+Assuming the agent knows tribal conventions or unwritten architecture rules.
 
 **❌ Bad Examples:**
 ```markdown
 - "Follow our usual patterns"
-- "Use the standard error handling"
-- "Implement like we did before"
-- "Add it to the right place"
-- "Follow best practices"
+- "Use standard error handling"
+- "Put it in the right place"
 ```
-
-The agent doesn't have access to:
-- Your team's conventions
-- Previous implementations (unless explicitly referenced)
-- Unwritten rules
-- Tribal knowledge
 
 ### The Solution
-
-Make all context explicit or provide references:
+Reference explicit repository paths (`AGENTS.md`, `docs/standards/`, reference implementations):
 
 **✅ Good Examples:**
-```markdown
-- "Follow the error handling pattern in @backend/api/users.ts where all errors use the AppError class:
+````markdown
+- Follow the error-handling pattern in `backend/api/users.ts` using `AppError` (`backend/utils/errors.ts`):
   ```typescript
-  throw new AppError('message', 'ERROR_CODE', statusCode);
-  ```"
+  throw new AppError('User not found', 'USER_NOT_FOUND', 404);
+  ```
+- Follow `docs/standards/coding-standards.md` and `AGENTS.md`:
+  - TypeScript `strict: true`
+  - Zero ESLint warnings
+  - Conventional Commits
+````
 
-- "Implement authentication middleware following the same structure as @backend/middleware/rateLimit.ts:
-  1. Extract required data from request
-  2. Perform validation
-  3. Either call next() or throw appropriate error
-  4. No direct res.status().json() calls"
-
-- "Add the new endpoint to @backend/api/routes/index.ts following the existing routing pattern (group by resource, use route.use() for middleware)"
-
-- "Follow the coding standards documented in @.ai/standards/coding-standards.md:
-  - TypeScript strict mode
-  - JSDoc for all public functions
-  - ESLint with zero warnings
-  - Conventional commits"
-```
+---
 
 ## 3. Scope Creep Enablers
 
 ### The Problem
-
-Open-ended requirements that allow unbounded feature expansion.
+Open-ended phrasing invites autonomous agents to build unrequested subsystems.
 
 **❌ Bad Examples:**
 ```markdown
 - "Add user management and any related features"
 - "Implement authentication and whatever else is needed"
-- "Create a dashboard with relevant widgets"
-- "Build a notification system with appropriate delivery methods"
-- "Add security features"
-- "Include helpful utilities"
+- "Add security features and helpful utilities"
 ```
 
-These invite the agent to:
-- Add features you didn't ask for
-- Implement authentication + authorization + password reset + 2FA + OAuth
-- Exceed the 150-200 instruction limit
-- Create maintenance burden
-
 ### The Solution
-
-Explicit scope boundaries with "WILL" and "WILL NOT" lists:
+State explicit **In Scope** and **Explicit Exclusions** lists:
 
 **✅ Good Examples:**
 ```markdown
-## Phase 1: Basic User Management
+## Slice 1: Basic User Authentication
 
-### Scope (WILL implement):
-- User registration with email/password
-- User login returning JWT token
-- User profile viewing (GET /api/users/me)
-- Password hashing with bcrypt
+### Scope (WILL implement)
+- User registration (`POST /api/auth/register`) with Argon2id password hashing
+- User login (`POST /api/auth/login`) returning signed JWT access token
+- Current user endpoint (`GET /api/users/me`)
 
-### Explicit Exclusions (WILL NOT implement):
-- ❌ Password reset (Phase 2)
-- ❌ Email verification (Phase 2)
-- ❌ OAuth/SSO (Future consideration)
-- ❌ 2FA (Future consideration)
-- ❌ User roles/permissions (Phase 3)
-- ❌ Profile editing (Phase 2)
-- ❌ Account deletion (Phase 4)
+### Explicit Exclusions (WILL NOT implement)
+- ❌ Password reset (Slice 2)
+- ❌ Email verification (Slice 2)
+- ❌ OAuth/SSO & Passkeys (Slice 4)
+- ❌ RBAC / admin roles (Slice 3)
+- ❌ Account deletion (Slice 5)
 
-If you think something outside this scope is necessary for basic functionality,
-STOP and ask before implementing.
+If something outside this scope appears necessary, STOP and document the blocker instead of expanding scope.
 ```
+
+---
 
 ## 4. Context Bloat
 
 ### The Problem
+Stuffing company history, meeting transcripts, rejected options, and duplicated schemas into the active PRD degrades effective context and causes context rot.
 
-Including excessive, irrelevant, or duplicate information that wastes the limited context window.
-
-**❌ Bad Examples:**
+**❌ Bad Example:**
 ```markdown
 # Bad PRD with context bloat
-
-## Background
-Our company was founded in 2010 with a mission to revolutionize...
-[5 paragraphs of company history]
-
-## Previous Attempts
-In 2015, we tried to build this feature but failed because...
-[Long story about past failures]
-
-## Technology Research
-We evaluated 15 different frameworks. Here's our analysis:
-[Pages of framework comparisons]
-
-## Team Discussion
-In our meeting on Jan 5, Bob suggested we should...
-[Transcript of team debate]
-
-## Requirements
-[Finally gets to actual requirements, but agent's context is full]
+## Company History [5 paragraphs]
+## Previous Failed Attempts [3 pages]
+## Framework Comparison Debate [4 pages]
+## Requirements [buried at line 600]
 ```
 
-This wastes valuable tokens on:
-- Historical context agents don't need
-- Decision-making process (just give the decision)
-- Options not chosen (just document what to build)
-- Meeting notes and discussions
-
 ### The Solution
+Keep the active spec crisp and link to background docs/ADRs by path:
 
-Keep PRDs focused on actionable information only:
-
-**✅ Good Examples:**
+**✅ Good Example:**
 ```markdown
-# Focused PRD
-
-## Overview
-Build JWT-based authentication for the API.
+# Focused Slice PRD: JWT Authentication
 
 ## Technical Decisions
-- Framework: Express.js 4.x (already in stack)
-- Auth library: jsonwebtoken v9.0
-- Password hashing: bcrypt (12 rounds)
-- Token expiration: 24 hours
+- Runtime: Node.js 24/26 LTS + Express 5
+- Password hashing: Argon2id (`argon2`)
+- Token lifetime: 15m access token + rotating refresh token
 
 ## Requirements
-[Detailed, actionable requirements]
+[5–10 concrete, testable requirements]
 
-## Reference Documentation
-- Architecture decision: @docs/adr/001-jwt-authentication.md
-- Security standards: @.ai/standards/security.md
+## References (Read Only If Needed)
+- ADR: `docs/adr/001-jwt-authentication.md`
+- Security standards: `docs/standards/security.md`
 ```
 
-Move background to separate docs that can be loaded if needed:
-```markdown
-For project background and historical context, see @docs/background.md
-(Don't load unless specifically relevant to implementation decisions)
-```
+---
 
-## 5. Missing Constraints
+## 5. Missing Constraints (Non-Functional Requirements)
 
 ### The Problem
+Omitting size limits, security rules, or error contracts produces insecure, toy implementations.
 
-Omitting performance, security, scalability, or quality requirements.
-
-**❌ Bad Examples:**
+**❌ Bad Example:**
 ```markdown
-## Requirements
-- Create endpoint to upload files
-- Store files in database
-- Return file URL
-
-[No mention of:]
-- File size limits?
-- Allowed file types?
-- Virus scanning?
-- Access control?
-- Performance expectations?
-- Error handling?
+- Create endpoint to upload profile images
+- Store files and return URL
 ```
-
-Result: Agent might create an endpoint that:
-- Accepts any file size (DoS vulnerability)
-- Stores binaries in database (performance issue)
-- Has no validation (security risk)
-- Has poor error messages
-- Doesn't handle edge cases
 
 ### The Solution
+Specify security, performance, storage, access control, and error contracts explicitly:
 
-Always include non-functional requirements:
-
-**✅ Good Examples:**
+**✅ Good Example:**
 ```markdown
-## Functional Requirements
-- Create endpoint to upload user profile images
-
-## Constraints and Non-Functional Requirements
+## Constraints & Non-Functional Requirements
 
 ### Security
-- Validate file type: Only JPEG, PNG (check magic bytes, not just extension)
-- Maximum file size: 5MB (reject with clear error message)
-- Scan for malware using ClamAV before accepting
-- Generate unique filename (UUID) to prevent path traversal
-- Validate image dimensions: min 100x100, max 4000x4000
+- Validate MIME type via magic bytes (JPEG, PNG, WebP only — never trust filename extensions)
+- Max file size: 5MB (reject with `413 Payload Too Large`)
+- Generate random UUID object keys (prevent path traversal)
+- Scan uploads before marking public
 
-### Performance
-- Upload should complete in <10 seconds for 5MB file
-- Use streaming upload, not buffer entire file in memory
-- Resize images asynchronously (don't block request)
-- Generate thumbnails in background job
-
-### Storage
-- Store files in S3, not database
-- Use signed URLs with 1-hour expiration
-- Configure S3 bucket: private, encryption enabled, versioning on
+### Storage & Performance
+- Stream directly to object storage (S3/R2/GCS), never store binaries in PostgreSQL
+- Return short-lived signed URLs (1-hour TTL); resize thumbnails asynchronously
 
 ### Access Control
-- Users can only upload to their own profile
-- Validate JWT token before accepting upload
-- Rate limit: max 10 uploads per hour per user
-
-### Error Handling
-- File too large: 413 with {"error": "File exceeds 5MB limit"}
-- Invalid type: 400 with {"error": "Only JPEG and PNG allowed"}
-- Upload failed: 500 with {"error": "Upload failed, try again"}
-- Malware detected: 400 with {"error": "File rejected by security scan"}
-
-### Observability
-- Log all upload attempts with user ID, file size, type
-- Emit metrics: upload_count, upload_duration, upload_size
-- Alert on: >10% upload failures, malware detections
+- Authenticated users may only update their own avatar
+- Rate limit: max 10 uploads/hour per user
 ```
+
+---
 
 ## 6. Implicit Dependencies
 
 ### The Problem
+Naming external services without versions, extensions, env vars, or startup order stalls autonomous agents.
 
-Not documenting required dependencies, environment setup, or prerequisites.
-
-**❌ Bad Examples:**
+**❌ Bad Example:**
 ```markdown
-## Requirements
-- Implement Redis caching
-- Add Stripe payment processing
+- Add caching and Stripe billing
 - Use PostgreSQL full-text search
-
-[No mention of:]
-- Redis version?
-- Stripe API version?
-- PostgreSQL extensions needed?
-- Environment variables?
-- Migration scripts?
 ```
 
-Result: Agent doesn't know:
-- What versions are compatible
-- What needs to be installed
-- What configuration is required
-- What order to do things in
-
 ### The Solution
+Pin versions, extensions, environment variables, and setup commands explicitly:
 
-Document all dependencies and prerequisites explicitly:
-
-**✅ Good Examples:**
-```markdown
+**✅ Good Example:**
+````markdown
 ## Prerequisites
+- [ ] PostgreSQL 17/18 with `pg_trgm` extension enabled
+- [ ] Valkey 8 / Redis 8 running locally
+- [ ] Stripe test credentials configured
 
-Must be completed before starting:
-- [ ] PostgreSQL 15+ installed with pg_trgm extension enabled
-- [ ] Redis 7.0+ running and accessible
-- [ ] Stripe account created with test API keys
-- [ ] Environment variables configured (see below)
-
-## Dependencies
-
-Add to package.json:
+## Dependencies (`package.json`)
 ```json
 {
   "dependencies": {
-    "ioredis": "^5.3.0",
-    "stripe": "^14.0.0",
-    "pg": "^8.11.0"
+    "ioredis": "^5.4.0",
+    "stripe": "^18.0.0",
+    "pg": "^8.13.0",
+    "argon2": "^0.41.0"
   }
 }
 ```
 
-## Environment Variables
-
-Required in .env file:
+## Required Environment Variables (`.env.example`)
 ```bash
-# Redis
-REDIS_URL=redis://localhost:6379
-REDIS_KEY_PREFIX=myapp:
-
-# Stripe
-STRIPE_API_KEY=sk_test_...    # Test key for development
+VALKEY_URL=redis://localhost:6379
+STRIPE_SECRET_KEY=sk_test_...
 STRIPE_WEBHOOK_SECRET=whsec_...
-
-# PostgreSQL
 DATABASE_URL=postgresql://user:pass@localhost:5432/myapp
 ```
 
-## Database Setup
+## Setup Sequence
+1. `npm ci`
+2. `npm run db:migrate`
+3. `npm test`
+````
 
-Run migrations in order:
-```bash
-npm run migrate:001-add-trgm-extension
-npm run migrate:002-create-search-index
-```
-
-## Implementation Order
-
-Must be done in this sequence:
-1. Install dependencies: `npm install`
-2. Run database migrations
-3. Start Redis server
-4. Configure environment variables
-5. Then implement features
-```
+---
 
 ## 7. Ambiguous Success Criteria
 
 ### The Problem
-
-Unclear or subjective criteria that can't be verified.
-
-**❌ Bad Examples:**
-```markdown
-- "Should be fast enough"
-- "Must be user-friendly"
-- "Should handle errors gracefully"
-- "Needs good test coverage"
-- "Should be maintainable"
-```
-
-These are:
-- Unmeasurable
-- Subjective
-- Can't be tested automatically
-- Lead to different interpretations
+Subjective criteria (`"fast enough"`, `"clean code"`, `"good coverage"`) cannot be verified automatically.
 
 ### The Solution
+Attach an executable verification command to every criterion:
 
-Make every criterion measurable and verifiable:
+**✅ Good Example:**
+````markdown
+## Verification Gates
 
-**✅ Good Examples:**
-```markdown
-## Success Criteria
+- API p95 latency <200ms: `npm run benchmark`
+- Unit & integration tests pass with ≥85% coverage: `npx vitest run --coverage`
+- Zero lint or type errors: `npm run lint && npm run typecheck`
+- Zero HIGH/CRITICAL dependency vulnerabilities: `npm audit --audit-level=high`
+````
 
-### Performance (Measured)
-- ✓ API response time: <200ms for 95th percentile
-- ✓ Database query time: <50ms average
-- ✓ Load test passes: 100 concurrent users, <1% error rate
+---
 
-Verification:
-```bash
-npm run benchmark  # Must show <200ms p95
-npm run loadtest   # Must show <1% errors
-```
-
-### Usability (Measured)
-- ✓ Error messages include specific action to fix
-- ✓ All form validation shows inline errors
-- ✓ Loading states show within 100ms
-
-Verification: Manual testing checklist in @tests/usability.md
-
-### Error Handling (Measured)
-- ✓ All async functions have try-catch
-- ✓ All errors use AppError class
-- ✓ No unhandled promise rejections
-- ✓ All error responses include error code and message
-
-Verification:
-```bash
-npm run lint:error-handling  # Custom ESLint rule
-npm test -- --testNamePattern="error handling"
-```
-
-### Test Coverage (Measured)
-- ✓ Overall coverage ≥85%
-- ✓ Critical paths coverage: 100%
-- ✓ All public APIs have tests
-- ✓ All error paths have tests
-
-Verification:
-```bash
-npm run coverage  # Must show ≥85%
-```
-
-### Maintainability (Measured)
-- ✓ Cyclomatic complexity <10 per function
-- ✓ No functions >50 lines
-- ✓ All public functions have JSDoc
-- ✓ No code duplication >10 lines
-
-Verification:
-```bash
-npm run complexity  # SonarQube or similar
-npm run docs:coverage  # Check JSDoc coverage
-```
-```
-
-## 8. Missing Test Strategy
+## 8. Missing Test Strategy & Test-Gaming Risks
 
 ### The Problem
-
-Not specifying what to test or how to verify correctness.
-
-**❌ Bad Examples:**
-```markdown
-- "Add tests"
-- "Should be tested"
-- "Include test coverage"
-```
-
-Doesn't specify:
-- What scenarios to test?
-- What test types (unit/integration/e2e)?
-- What coverage is required?
-- How to run tests?
+Writing `"add tests"` invites shallow tests that mock away real logic or only test the happy path.
 
 ### The Solution
+Specify exact test files, real scenarios (happy, error, edge cases), and disallow test weakening:
 
-Detailed test requirements with examples:
-
-**✅ Good Examples:**
-```markdown
+**✅ Good Example:**
+````markdown
 ## Testing Requirements
 
-### Unit Tests (tests/unit/auth.test.ts)
-
-Test the validatePassword function:
+### Unit Tests (`tests/unit/password.test.ts`)
 ```typescript
-describe('validatePassword', () => {
-  it('returns true for correct password', async () => {
-    const hash = await hashPassword('password123');
-    expect(await validatePassword('password123', hash)).toBe(true);
+import { describe, it, expect } from 'vitest';
+import { hashPassword, verifyPassword } from '../../backend/services/password';
+
+describe('password service', () => {
+  it('verifies valid password and rejects invalid password', async () => {
+    const hash = await hashPassword('CorrectPass123!');
+    expect(await verifyPassword('CorrectPass123!', hash)).toBe(true);
+    expect(await verifyPassword('WrongPass', hash)).toBe(false);
   });
 
-  it('returns false for incorrect password', async () => {
-    const hash = await hashPassword('password123');
-    expect(await validatePassword('wrongpass', hash)).toBe(false);
-  });
-
-  it('throws error for empty password', async () => {
-    await expect(validatePassword('', 'hash')).rejects.toThrow(ValidationError);
+  it('throws ValidationError on empty password', async () => {
+    await expect(hashPassword('')).rejects.toThrow('ValidationError');
   });
 });
 ```
 
-### Integration Tests (tests/integration/auth-api.test.ts)
+### Integration Tests (`tests/integration/auth-api.test.ts`)
+- `POST /api/auth/login` with valid credentials → `200` + JWT
+- `POST /api/auth/login` with wrong password → `401` + `INVALID_CREDENTIALS`
+- `POST /api/auth/login` with missing fields → `400` + `VALIDATION_ERROR`
 
-Test the POST /api/auth/login endpoint:
-```typescript
-describe('POST /api/auth/login', () => {
-  it('returns token for valid credentials', async () => {
-    const response = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'test@example.com', password: 'password123' });
-    
-    expect(response.status).toBe(200);
-    expect(response.body.data.token).toMatch(/^eyJ/); // JWT format
-  });
+### Test Integrity Rule
+- Do NOT skip tests, loosen assertions, or mock the unit under test to force green runs.
+````
 
-  it('returns 401 for invalid credentials', async () => {
-    const response = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'test@example.com', password: 'wrong' });
-    
-    expect(response.status).toBe(401);
-    expect(response.body.error.code).toBe('INVALID_CREDENTIALS');
-  });
-});
-```
-
-### E2E Tests (tests/e2e/login-flow.test.ts)
-
-Test complete login flow:
-```typescript
-describe('Login Flow', () => {
-  it('completes full authentication flow', async () => {
-    // Navigate to login
-    await page.goto('/login');
-    
-    // Fill form
-    await page.fill('[name=email]', 'test@example.com');
-    await page.fill('[name=password]', 'password123');
-    await page.click('button[type=submit]');
-    
-    // Verify redirect to dashboard
-    await expect(page).toHaveURL('/dashboard');
-    
-    // Verify user info displayed
-    await expect(page.locator('[data-testid=user-email]')).toHaveText('test@example.com');
-  });
-});
-```
-
-### Coverage Requirements
-- Overall: ≥85%
-- auth.ts module: 100% (critical path)
-- Error handlers: 100%
-- Happy paths: 100%
-
-Run tests:
-```bash
-npm test                    # All tests
-npm run test:unit          # Unit tests only
-npm run test:integration   # Integration tests only
-npm run test:e2e           # E2E tests only
-npm run coverage           # Coverage report
-```
-```
+---
 
 ## 9. Lack of Error Scenarios
 
 ### The Problem
-
-Only specifying happy path, ignoring error cases.
-
-**❌ Bad Examples:**
-```markdown
-## Requirements
-- User can create an account
-- User receives confirmation email
-
-[No mention of:]
-- What if email already exists?
-- What if email is invalid?
-- What if email service is down?
-- What if password is too weak?
-```
+Documenting only `200 OK` happy paths leaves error codes, status codes, and retry behavior undefined.
 
 ### The Solution
+Document concrete error responses and failure recovery:
 
-Document all error scenarios explicitly:
+**✅ Good Example:**
+````markdown
+## `POST /api/auth/register` Error Contracts
 
-**✅ Good Examples:**
-```markdown
-## User Registration Endpoint
-
-### Success Case
-POST /api/auth/register
-Request: { email: "user@example.com", password: "SecurePass123!" }
-Response: 201 Created
-```json
-{
-  "success": true,
-  "data": {
-    "id": "usr_123",
-    "email": "user@example.com"
+- **Email already exists (`409 Conflict`):**
+  ```json
+  {
+    "success": false,
+    "data": null,
+    "error": { "code": "EMAIL_EXISTS", "message": "An account with this email already exists" }
   }
-}
-```
-
-### Error Cases
-
-**Email Already Exists (409 Conflict)**
-Request: { email: "existing@example.com", password: "pass123" }
-Response:
-```json
-{
-  "success": false,
-  "error": {
-    "code": "EMAIL_EXISTS",
-    "message": "An account with this email already exists"
+  ```
+- **Invalid email or weak password (`400 Bad Request`):**
+  ```json
+  {
+    "success": false,
+    "data": null,
+    "error": {
+      "code": "VALIDATION_ERROR",
+      "message": "Password must be at least 12 characters",
+      "details": { "field": "password" }
+    }
   }
-}
-```
+  ```
+- **Email provider outage:** Commit user creation, enqueue verification email with retry/DLQ, log structured error.
+- **Database unavailable (`503 Service Unavailable`):** Never leak SQL errors to client; log full error internally.
+````
 
-**Invalid Email Format (400 Bad Request)**
-Request: { email: "notanemail", password: "pass123" }
-Response:
-```json
-{
-  "success": false,
-  "error": {
-    "code": "INVALID_EMAIL",
-    "message": "Please provide a valid email address",
-    "details": { "field": "email" }
-  }
-}
-```
+---
 
-**Weak Password (400 Bad Request)**
-Request: { email: "user@example.com", password: "123" }
-Response:
-```json
-{
-  "success": false,
-  "error": {
-    "code": "WEAK_PASSWORD",
-    "message": "Password must be at least 8 characters with uppercase, lowercase, and numbers",
-    "details": { "field": "password" }
-  }
-}
-```
-
-**Email Service Failure (503 Service Unavailable)**
-When email sending fails:
-- Still create the account
-- Log the email failure
-- Return success to user
-- Retry email send in background job
-
-**Database Failure (500 Internal Server Error)**
-When database is unavailable:
-Response:
-```json
-{
-  "success": false,
-  "error": {
-    "code": "SERVICE_UNAVAILABLE",
-    "message": "Service temporarily unavailable, please try again"
-  }
-}
-```
-- Don't expose internal error details to user
-- Log full error with stack trace
-- Alert on-call engineer
-```
-
-## 10. Monolithic Specifications
+## 10. Monolithic Specifications (and Oversized Phases)
 
 ### The Problem
-
-Creating one massive PRD instead of phased approach.
+Packing an entire platform (or even 40–50 requirements) into a single agent run overwhelms the agent's effective instruction budget (~150–200 distinct rules/constraints across system prompt + repo rules + spec) and causes silent omissions, regressions, and unreviewable diffs.
 
 **❌ Bad Example:**
 ```markdown
-# PRD: Complete E-Commerce Platform
+# PRD: Complete E-Commerce Platform (Single Spec)
+1. User authentication & RBAC (35 requirements)
+2. Product catalog & search (40 requirements)
+3. Shopping cart & promos (30 requirements)
+4. Checkout & Stripe billing (40 requirements)
+5. Order fulfillment & inventory (35 requirements)
+6. Admin dashboard & analytics (40 requirements)
+7. Notifications & webhooks (20 requirements)
 
-## Requirements
-1. User authentication (20 requirements)
-2. Product catalog (30 requirements)
-3. Shopping cart (15 requirements)
-4. Payment processing (25 requirements)
-5. Order management (20 requirements)
-6. Inventory tracking (15 requirements)
-7. Admin dashboard (20 requirements)
-8. Email notifications (10 requirements)
-9. Analytics (15 requirements)
-
-Total: 170 requirements [Exceeds 150-200 limit!]
+Total: 240 requirements (far exceeds the 150–200 effective instruction budget!)
 ```
 
-This leads to:
-- Context window overload
-- Implementation confusion
-- Increased error rate
-- Maintenance difficulty
-
 ### The Solution
-
-Break into phases of 30-50 requirements each:
+Decompose into **lean vertical slices of 5–12 requirements** tracked in `feature_list.json`, running each slice in a clean session (or parallel `git worktrees` with disjoint file ownership):
 
 **✅ Good Example:**
 ```markdown
-# PRD: E-Commerce Platform
+# PRD: E-Commerce Platform (Vertical Slice Plan)
 
-## Phase 1: User Management (Week 1) - 35 requirements
-- User registration
-- Login/logout
-- Profile management
-- Password reset
-
-## Phase 2: Product Catalog (Week 2) - 40 requirements
-- Product CRUD
-- Categories
-- Search
-- Filters
-
-## Phase 3: Shopping Experience (Week 3) - 45 requirements
-- Shopping cart
-- Wishlist
-- Product reviews
-- Recommendations
-
-## Phase 4: Checkout & Payment (Week 4) - 30 requirements
-- Checkout flow
-- Stripe integration
-- Order confirmation
-- Email receipts
-
-[Each phase gets its own detailed specification file]
+- Slice 1: Core Auth (register/login/JWT) — 6 requirements → `docs/specs/slice-01-auth.md`
+- Slice 2: Product Read & Search API — 8 requirements → `docs/specs/slice-02-catalog.md`
+- Slice 3: Cart Mutations & Valkey Persistence — 7 requirements → `docs/specs/slice-03-cart.md`
+- Slice 4: Stripe Checkout & Idempotent Webhooks — 9 requirements → `docs/specs/slice-04-checkout.md`
+- Slice 5: Order History & Fulfillment Webhooks — 8 requirements → `docs/specs/slice-05-orders.md`
 ```
+
+---
+
+## 11. Same-Context Self-Review Only
+
+### The Problem
+Relying solely on the implementing agent to declare *"I reviewed my code and everything looks great"* misses subtle bugs, missed edge cases, and out-of-scope edits due to self-confirmation bias.
+
+### The Solution
+Combine **deterministic hooks** (`PostToolUse` lint/typecheck/tests) with an **independent fresh-context reviewer subagent** that reads only the slice spec and `git diff`.
+
+---
 
 ## Summary: PRD Health Checklist
 
-Before finalizing a PRD, verify:
+Before handing a PRD slice to a coding agent, verify:
 
-- [ ] ✅ All requirements are specific and actionable
-- [ ] ✅ All necessary context is explicit (no assumptions)
-- [ ] ✅ Scope boundaries are clearly defined (WILL/WILL NOT lists)
-- [ ] ✅ Context is lean (no historical fluff, reference external docs)
-- [ ] ✅ All constraints documented (performance, security, scalability)
-- [ ] ✅ All dependencies and prerequisites listed with versions
-- [ ] ✅ All success criteria are measurable and verifiable
-- [ ] ✅ Test strategy is detailed with examples
-- [ ] ✅ All error scenarios documented
-- [ ] ✅ Requirements divided into phases of 30-50 items each
-
-If any item is unchecked, revise the PRD before sending to the agent.
+- [ ] Scope is a lean vertical slice (5–12 requirements) with explicit WILL / WILL NOT lists
+- [ ] Every requirement has concrete, automatable acceptance criteria and a test command
+- [ ] Companion `feature_list.json` tracks machine-readable `passes: bool` state
+- [ ] File ownership is explicit (especially when running parallel `git worktrees`)
+- [ ] All referenced paths use real repo locations (`AGENTS.md`, `docs/standards/`, etc.) — no fictional `.ai/` directories
+- [ ] Runtime and library versions are current and explicitly pinned
+- [ ] Security, performance, and error-handling contracts are explicitly defined
+- [ ] Deterministic verification hooks and fresh-context review are wired into the workflow

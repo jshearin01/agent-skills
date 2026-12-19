@@ -395,7 +395,7 @@ engineers and agents never mistake guesses for validated facts.
 # PDR-{{NNN}}: {{Short Title of Decision}}
 
 - **Date**: {{YYYY-MM-DD}}
-- **Verdict**: `REJECT` | `REFRAME` | `DEFER` | `ACCEPT & SHAPE` | `AMENDMENT`
+- **Verdict**: `REJECT (Anti-Goal)` | `REFRAME (Bandaid -> Root Cause)` | `DEFER (Aligned, Not Now)` | `ACCEPT & SHAPE` | `NEEDS DISCOVERY` | `AMENDMENT`
 - **Status**: `Active` | `Superseded by PDR-XXX`
 - **Trigger / Request**: {{What customer ask, internal pitch, or market event prompted this?}}
 
@@ -421,10 +421,10 @@ and Taste bars.}}
 
 ---
 
-## Optional: `AGENTS.md` / `GEMINI.md` Integration Snippet
+## Optional: `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` Integration Snippet
 
-Offer to add this lightweight pointer to the product repository's `AGENTS.md`
-or `GEMINI.md` so coding agents automatically consult the PSP:
+Offer to add this lightweight pointer to the product repository's `AGENTS.md`,
+`CLAUDE.md`, or `GEMINI.md` so coding agents automatically consult the PSP:
 
 ````markdown
 ## Product Strategy Philosophy (PSP)

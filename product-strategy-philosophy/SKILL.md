@@ -111,9 +111,9 @@ A massive monolithic prose doc causes context bloat and gets ignored.
   Routing Guide, kept concise) summarizing the North Star, top Anti-Goals,
   core Even-Over trade-offs, hard guardrails, and a **"Read This File When..."**
   routing table.
-- Offer to add a lightweight pointer snippet to the repo's `AGENTS.md` /
-  `GEMINI.md` so coding agents automatically consult the PSP during triage,
-  architecture, and UI work.
+- Offer to add a lightweight pointer snippet to the repo's `AGENTS.md`,
+  `CLAUDE.md`, or `GEMINI.md` so coding agents automatically consult the PSP
+  during triage, architecture, and UI work.
 
 ---
 
@@ -223,7 +223,7 @@ Read these on demand rather than all at once:
   PSPs plus Mode 3 evolution, PDR governance, and codebase drift audits.
 - `./assets/modular-psp-templates.md` — Ready-to-instantiate templates for the
   modular PSP directory (`INDEX.md`, `01`–`07`, `PDR-000-template.md`, and
-  `AGENTS.md` pointer snippet).
+  `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` pointer snippet).
 - `./assets/single-file-psp-template.md` — Compact single-file `PSP.md`
   template for smaller or early-stage products.
 - `./assets/triage-report-template.md` — Structured decision memo template for

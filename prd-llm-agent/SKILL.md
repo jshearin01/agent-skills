@@ -1,216 +1,215 @@
 ---
 name: prd-llm-agent
-description: Create Product Requirements Documents (PRDs) optimized for implementation by LLM Coding Agents like Claude Code, Cursor, Devin, and Aider. Use when building PRDs that will be consumed by autonomous AI coding agents, when converting existing PRDs for AI implementation, when creating technical specifications for AI-driven development, or when the user mentions creating specs for "AI agents," "LLM coding tools," "Claude Code," "Cursor," "autonomous coding," or similar AI-powered development workflows.
+description: Create Product Requirements Documents (PRDs) and executable specifications optimized for implementation by LLM coding agents (Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot Agent Mode, Windsurf, Cline/Roo Code, OpenCode, Devin, Kiro, Antigravity). Use when building PRDs or Spec-Driven Development (SDD) specs for autonomous AI coding agents, converting existing PRDs for AI implementation, or designing vertical-slice specs with machine-readable verification gates.
 ---
 
 # PRD for LLM Coding Agents
 
-Create Product Requirements Documents that function as executable specifications for autonomous AI coding agents while maintaining flexibility for optimal solution exploration.
+Create lean, executable Product Requirements Documents (PRDs) optimized for **Spec-Driven Development (SDD)** with autonomous AI coding agents.
 
 ## Core Principles
 
-### 1. Specifications as Programming Interfaces
-PRDs for LLM Coding Agents differ fundamentally from traditional human-oriented PRDs:
+### 1. Specifications as Executable Interfaces
+PRDs for LLM coding agents differ fundamentally from traditional stakeholder PRDs:
 
-**Traditional PRDs:**
-- Optimize for human comprehension and stakeholder alignment
-- Present features holistically
-- Implied scope through omission
-- Focus on "what" and "why," leaving "how" flexible
+- **Explicit scope boundaries:** Agents cannot infer exclusions from omission. State both **In Scope** and **Explicit Exclusions**.
+- **Lean vertical slices over massive phases:** Target **5–12 cohesive, shippable requirements per vertical slice** (end-to-end DB → API → tests → UI) instead of 30–50 requirements in a single horizontal layer.
+- **Effective context discipline:** Even with 200K–1M+ token windows, instruction-following accuracy degrades as unrelated requirements and context rot accumulate. Keep each active slice focused (~1–2K tokens) and reference repository files by path instead of duplicating code or schemas.
+- **Machine-verifiable acceptance criteria:** Every requirement must map to a concrete command, test, schema, or state assertion — never subjective prose.
 
-**AI-Optimized PRDs:**
-- Function as programming interfaces for autonomous execution
-- Dependency-ordered, testable phases
-- Explicit scope boundaries (AI cannot infer from omission)
-- Precise enough to execute, structured enough to sequence
-- Constrained to prevent scope drift, flexible for AI exploration
+### 2. Machine-Readable Progress & Deterministic Verification
+Long-running multi-session agent workflows fail when progress lives only in chat history or unchecked Markdown prose:
 
-### 2. The 150-200 Instruction Limit
-Research shows frontier LLMs can follow approximately 150-200 instructions with reasonable consistency before performance degrades.
-
-**Solution: Phased Approaches**
-- Structure work as 5-6 phases with 30-50 requirements each
-- Each phase is a complete, testable unit
-- Rather than one massive 300-requirement specification
+- **Machine-readable feature state (`feature_list.json`):** Track each slice/requirement with an ID, verification command, and `passes: false | true` flag so any fresh agent session can resume deterministically.
+- **Deterministic hooks (`PostToolUse` / CI hooks):** Enforce formatting, linting, type checking, and unit tests automatically via harness hooks instead of hoping the model remembers to run them.
+- **Fresh-context reviewer subagents:** Never rely solely on the implementing agent grading its own work in the same context (self-confirmation bias). Run an independent fresh-context reviewer subagent against the spec and `git diff`.
+- **Parallel `git worktrees`:** When splitting slices across parallel agents, assign **disjoint file ownership** per worktree to prevent merge conflicts.
 
 ### 3. Explicit Boundaries Are Mandatory
-Every boundary must be stated positively:
-- ❌ Implied: Don't mention authentication (assuming agent won't add it)
-- ✅ Explicit: "Do NOT implement user authentication in this phase. Authentication will be handled in Phase 3."
+State every boundary positively:
+- ❌ Implied: Don't mention authentication (assuming the agent won't add it)
+- ✅ Explicit: `"Do NOT implement user authentication in this slice. Authentication is scoped to Slice 3."`
+
+---
 
 ## PRD Structure
 
 ### Executive Summary
-Brief summary for those who won't read the entire document:
 
-```markdown
+````markdown
 ## Executive Summary
 
 **Project:** [Name]
-**Purpose:** [1-2 sentence description]
+**Purpose:** [1–2 sentence description]
 **Success Criteria:** [Key measurable outcomes]
-**Timeline:** [Target launch]
-**Strategic Alignment:** [How this fits company strategy]
-```
+**Target Milestone:** [Milestone / release target]
+**Strategic Alignment:** [How this fits product strategy]
+````
 
 ### Strategic Context
-Why build this feature/product:
 
-```markdown
+````markdown
 ## Strategic Context
 
 **Business Value:** [Why this matters to the business]
-**Market Opportunity:** [Size, growth, timing]
-**Competitive Advantage:** [What makes this unique]
-**User Pain Point:** [Problem being solved]
-```
+**User Pain Point:** [Specific problem being solved]
+**Non-Goals:** [What this project intentionally does NOT solve]
+````
 
-### Phased Implementation Plan
-Break work into manageable phases:
+### Vertical Slice Plan & File Ownership
 
-```markdown
-# Phase 1: [Name] (Estimated: X hours)
+Break work into lean, testable vertical slices (5–12 requirements each) that can be verified independently — and parallelized safely across `git worktrees` when file ownership is disjoint:
 
-## Scope
-What WILL be implemented:
+````markdown
+# Slice 1: [Name] (Target: 1 focused PR / session)
+
+## Scope (WILL Implement)
 - Feature A with specific behavior
-- Feature B following pattern in @existing-file.ts
-- Feature C using library X v2.x
+- Feature B following existing pattern in `backend/services/user.ts`
+- Feature C using library X
 
-## Explicit Exclusions
-What will NOT be implemented:
-- ❌ Authentication (Phase 3)
-- ❌ Rate limiting (Phase 4)
-- ❌ Real-time updates (Future consideration)
+## Explicit Exclusions (WILL NOT Implement)
+- ❌ Authentication (Slice 3)
+- ❌ Rate limiting (Slice 4)
+- ❌ Real-time sync (Slice 5)
+
+## File Ownership (for Parallel `git worktrees`)
+- **Owns (create/modify):** `backend/api/orders/**`, `backend/services/orders/**`, `tests/orders/**`
+- **Read-only references:** `backend/utils/errors.ts`, `database/schema.sql`
+- **Do NOT touch:** `backend/api/auth/**`, `frontend/billing/**`
 
 ## Prerequisites
-Must be complete before starting:
-- [ ] Database migration 001 applied
-- [ ] API v2 endpoints deployed
-- [ ] Test environment configured
+- [ ] Database migration `001` applied
+- [ ] Local dev stack healthy (`docker compose up -d`)
 
-## Dependencies
-External requirements:
-- Stripe API v2023-10-16
-- Redis ≥7.0
-- Node.js ≥20.x
+## Dependencies & Runtime Baseline
+- Node.js 24/26 LTS
+- PostgreSQL 17/18
+- Valkey 8 / Redis 8
+- Stripe SDK (latest pinned major version in `package.json`, explicit API version in client config)
 
-## Success Criteria
-Measurable outcomes:
-- [ ] All CRUD endpoints functional
-- [ ] Unit tests pass (≥85% coverage)
-- [ ] API response time <200ms (95th percentile)
-- [ ] API documentation generated
-- [ ] Zero linting errors
+## Verification Gates (Automated + Hooks)
+1. `npm test` (Vitest / Jest 30 — all tests pass, ≥85% coverage)
+2. `npm run typecheck` (0 TypeScript errors)
+3. `npm run lint` (0 errors, 0 warnings)
+4. Update `docs/specs/feature_list.json` (`passes: true` only after tests pass)
+5. Fresh-context reviewer subagent audits `git diff` against acceptance criteria
+````
 
-## Testing Requirements
-- Unit tests for all business logic
-- Integration tests for API endpoints
-- E2E test for primary user flow
-- Performance benchmark: `npm run benchmark`
+### Machine-Readable Progress State (`feature_list.json`)
 
-## Verification Steps
-After implementation:
-1. Run all tests: `npm test`
-2. Check coverage: `npm run coverage`
-3. Verify linting: `npm run lint`
-4. Compare against requirements above and list any not addressed
+Maintain a companion JSON file alongside your PRD so multi-session agents have a deterministic source of truth:
+
+```json
+{
+  "spec": "docs/specs/auth-prd.md",
+  "slice": "slice-1-auth-core",
+  "features": [
+    {
+      "id": "REQ-001",
+      "title": "JWT Token Generation",
+      "priority": "MUST",
+      "test_command": "npx vitest run tests/auth/jwt.test.ts",
+      "passes": false
+    },
+    {
+      "id": "REQ-002",
+      "title": "Token Validation Middleware",
+      "priority": "MUST",
+      "test_command": "npx vitest run tests/middleware/auth.test.ts",
+      "passes": false
+    }
+  ]
+}
 ```
 
 ### Functional Requirements
-Use precise, testable format:
 
-```markdown
+Use a concise, testable requirement format:
+
+````markdown
 ## Feature: User Authentication
 
-### Requirements
-
 **[REQ-001] JWT Token Generation** (MUST)
-The system MUST generate JWT tokens upon successful login.
+The system MUST generate short-lived signed JWT access tokens upon valid login.
 
 Acceptance Criteria:
-- [ ] Token includes user ID, email, and role claims
-- [ ] Token expires after 24 hours
-- [ ] Token is signed with HS256 algorithm
-- [ ] Invalid credentials return 401 status
+- [ ] Access token includes `sub` (user ID), `email`, and `role` claims
+- [ ] Access token expires after 15 minutes (paired with rotating refresh token)
+- [ ] Signed with asymmetric RS256/EdDSA (or HS256 with rotated KMS secret for single-service apps)
+- [ ] Invalid credentials return `401` with uniform error message (no user enumeration)
 
-Test: `npm test -- auth/jwt.test.js`
-Success Metric: 100% test pass rate
+Reference Pattern: `backend/services/token.ts`
+Test: `npx vitest run tests/auth/jwt.test.ts`
 
 **[REQ-002] Token Validation Middleware** (MUST)
-The system MUST validate JWT tokens on protected endpoints.
+The system MUST validate bearer JWTs on protected endpoints.
 
 Acceptance Criteria:
-- [ ] Middleware checks Authorization header
-- [ ] Expired tokens return 401
-- [ ] Invalid tokens return 401
-- [ ] Valid tokens populate req.user
-- [ ] Missing tokens return 401
+- [ ] Extracts bearer token from `Authorization` header
+- [ ] Missing, expired, or malformed tokens return `401`
+- [ ] Valid tokens attach typed `req.user`
 
-Implementation Pattern: Follow @backend/middleware/auth.ts
-Test: `npm test -- middleware/auth.test.js`
-```
+Reference Pattern: `backend/middleware/auth.ts`
+Test: `npx vitest run tests/middleware/auth.test.ts`
+````
 
 ### Technical Specifications
 
-```markdown
+````markdown
 ## Technical Architecture
 
-### Technology Stack
-- Backend: Node.js 20.x with Express 4.x
-- Database: PostgreSQL 15
-- Caching: Redis 7.0
-- Testing: Jest 29.x
-- Documentation: OpenAPI 3.0
+### Technology Stack (Modern Baseline)
+- Runtime & Framework: Node.js 24/26 LTS with Express 5 (native async error propagation)
+- Database: PostgreSQL 17/18
+- Caching / Ephemeral State: Valkey 8 / Redis 8
+- Testing: Vitest (or Jest 30)
+- API Specification: OpenAPI 3.1
 
 ### File Structure
-Follow existing pattern:
-```
+```text
 backend/
   api/
     routes/        # Route definitions
     controllers/   # Request handlers
     services/      # Business logic
-    models/        # Data models
-  middleware/      # Express middleware
-  utils/          # Helper functions
-  tests/          # Test files
+    repositories/  # Data access layer
+  middleware/      # Express 5 middleware
+  utils/           # Shared utilities (errors, logger)
+tests/             # Unit, integration, and conformance tests
 ```
 
 ### Code Standards
-See @.ai/standards/coding-standards.md for detailed guidelines.
+Follow repository instructions in `AGENTS.md` and `docs/standards/coding-standards.md`.
 
-Key requirements:
-- Use TypeScript strict mode
-- All functions must have JSDoc comments
-- All public APIs must have OpenAPI documentation
-- Error handling: ALWAYS use AppError class
-- Never use console.log in production code
-- Prefer async/await over callbacks
+Key invariants:
+- TypeScript `strict: true`
+- Public APIs documented in OpenAPI 3.1
+- Error handling: always throw typed `AppError` subclasses (`backend/utils/errors.ts`)
+- Structured logging only (no `console.log` in production code)
 
 ### Database Schema
-See @database/schema.sql for complete schema.
-
-For this phase, tables needed:
-- users (id, email, password_hash, created_at)
-- sessions (id, user_id, token, expires_at)
+Reference `database/schema.sql` (do not duplicate full DDL in the PRD).
+Tables for this slice:
+- `users (id, email, password_hash, created_at)`
+- `sessions (id, user_id, token_hash, expires_at)`
 
 ### API Design
-Follow REST conventions in @.ai/standards/api-design.md
+Follow REST conventions in `docs/standards/api-design.md` (OpenAPI 3.1, RFC 9457 `application/problem+json` or consistent error envelope).
 
-Endpoints for this phase:
-```
-POST   /api/auth/login      # User login
-POST   /api/auth/logout     # User logout
-POST   /api/auth/refresh    # Token refresh
-GET    /api/auth/me         # Get current user
+Endpoints for this slice:
+```text
+POST   /api/auth/login      # Authenticate user
+POST   /api/auth/logout     # Revoke session
+POST   /api/auth/refresh    # Rotate refresh token
+GET    /api/auth/me         # Current authenticated user
 ```
 
 Response format:
 ```json
 {
   "success": true,
-  "data": { /* response data */ },
+  "data": {},
   "error": null
 }
 ```
@@ -223,433 +222,157 @@ Error format:
   "error": {
     "code": "ERROR_CODE",
     "message": "User-friendly message",
-    "details": { /* additional context */ }
+    "details": {}
   }
 }
 ```
-```
+````
 
 ### Non-Functional Requirements
 
-```markdown
+````markdown
 ## Non-Functional Requirements
 
 ### Performance
-- API response time: <200ms (95th percentile)
-- Database query time: <50ms (95th percentile)
-- Maximum concurrent users: 1,000
+- API response time: <200ms (p95)
+- Database query time: <50ms (p95)
 - Cache hit rate: >80%
 
 ### Security
-- Passwords MUST be hashed with bcrypt (12 rounds)
-- Tokens MUST use secure random generation
-- All inputs MUST be validated and sanitized
-- SQL injection prevention: Use parameterized queries only
-- XSS prevention: Sanitize all user inputs
-- CSRF protection: Required for all state-changing operations
+- Passwords MUST be hashed with **Argon2id** (OWASP recommended parameters; e.g., `argon2` package)
+- Tokens MUST use `crypto.randomBytes(32)` and be stored hashed in the database
+- All inputs validated at API boundaries with strict schemas (e.g., Zod)
+- Parameterized SQL queries only; CSRF/origin checks for cookie-based mutations
 
-### Reliability
-- Uptime target: 99.9%
-- Error rate: <0.1%
-- Failed request retry: Exponential backoff (max 3 attempts)
-- Database connection pooling: Min 5, Max 20
+### Reliability & Maintainability
+- Error rate <0.1%; transient upstream retries with exponential backoff + jitter
+- Code coverage ≥85% overall, 100% on auth/payment critical paths
+- Zero linter warnings and zero TypeScript errors
+````
 
-### Scalability
-- Horizontal scaling: Stateless application design
-- Database: Read replicas for scaling reads
-- Caching: Redis for session storage
-- Rate limiting: 100 requests/minute per user
+### Error Handling & Testing Standards
 
-### Maintainability
-- Code coverage: ≥85%
-- Documentation coverage: 100% of public APIs
-- Linting: Zero errors, zero warnings
-- Type safety: TypeScript strict mode
-```
+````markdown
+## Error Handling & Testing
 
-### Error Handling Standards
-
-```markdown
-## Error Handling
-
-### Error Class Usage
-ALWAYS use the AppError class:
-
+### Error Class Usage (`backend/utils/errors.ts`)
 ```typescript
-// Correct
-throw new AppError(
-  'User not found',
-  'USER_NOT_FOUND',
-  404
-);
+// Correct — Express 5 automatically forwards rejected async promises to error middleware
+throw new AppError('User not found', 'USER_NOT_FOUND', 404);
 
-// Incorrect - NEVER do this
+// Incorrect
 throw new Error('User not found');
-console.error('User not found');
 ```
 
-### Error Categories
-Follow patterns in @backend/utils/errors.ts:
-
-- ValidationError: Invalid input (400)
-- AuthenticationError: Auth failure (401)
-- AuthorizationError: Permission denied (403)
-- NotFoundError: Resource not found (404)
-- ConflictError: Resource conflict (409)
-- InternalError: System error (500)
-
-### Error Logging
+### Unit & Integration Test Example (Vitest)
 ```typescript
-// Include context in error logs
-logger.error('Failed to create user', {
-  error: error.message,
-  email: sanitizedEmail,
-  timestamp: Date.now()
-});
-```
-```
+import { describe, it, expect } from 'vitest';
+import { hashPassword, verifyPassword } from '../../backend/services/password';
 
-### Documentation Requirements
-
-```markdown
-## Documentation
-
-### Code Comments
-- Every function: JSDoc with description, parameters, returns, examples
-- Complex logic: Inline comments explaining "why," not "what"
-- Public APIs: OpenAPI/Swagger documentation
-
-Example:
-```typescript
-/**
- * Validates and creates a new user account
- * 
- * @param {Object} userData - User registration data
- * @param {string} userData.email - User email address
- * @param {string} userData.password - Plain text password (will be hashed)
- * @returns {Promise<User>} Created user object (without password)
- * @throws {ValidationError} If email/password invalid
- * @throws {ConflictError} If email already exists
- * 
- * @example
- * const user = await createUser({
- *   email: 'user@example.com',
- *   password: 'SecurePass123!'
- * });
- */
-async function createUser(userData) {
-  // Implementation
-}
-```
-
-### API Documentation
-Generate OpenAPI spec from code comments.
-Serve at `/api/docs` using Swagger UI.
-Include authentication examples.
-
-### README Updates
-Update project README.md with:
-- New features added
-- Environment variables required
-- Migration instructions
-- Breaking changes (if any)
-```
-
-### Testing Strategy
-
-```markdown
-## Testing
-
-### Test Coverage Requirements
-- Overall coverage: ≥85%
-- Critical paths: 100%
-- Edge cases: All identified scenarios
-
-### Unit Tests
-Test individual functions in isolation:
-```typescript
-// tests/services/auth.test.ts
-describe('AuthService', () => {
-  describe('validatePassword', () => {
-    it('should return true for valid password', async () => {
-      const isValid = await validatePassword(
-        'password123',
-        hashedPassword
-      );
-      expect(isValid).toBe(true);
-    });
-
-    it('should return false for invalid password', async () => {
-      const isValid = await validatePassword(
-        'wrongpassword',
-        hashedPassword
-      );
-      expect(isValid).toBe(false);
-    });
+describe('password service (Argon2id)', () => {
+  it('verifies matching password and rejects wrong password', async () => {
+    const hash = await hashPassword('CorrectHorseBattery99!');
+    expect(await verifyPassword('CorrectHorseBattery99!', hash)).toBe(true);
+    expect(await verifyPassword('WrongPassword', hash)).toBe(false);
   });
 });
 ```
+````
 
-### Integration Tests
-Test API endpoints with database:
-```typescript
-// tests/integration/auth.test.ts
-describe('POST /api/auth/login', () => {
-  it('should return token for valid credentials', async () => {
-    const response = await request(app)
-      .post('/api/auth/login')
-      .send({
-        email: 'test@example.com',
-        password: 'password123'
-      });
+---
 
-    expect(response.status).toBe(200);
-    expect(response.body.data.token).toBeDefined();
-  });
-});
-```
+## Spec-Driven Implementation Workflow
 
-### E2E Tests
-Test complete user flows:
-```typescript
-// tests/e2e/user-registration-flow.test.ts
-describe('User Registration Flow', () => {
-  it('should complete full registration and login', async () => {
-    // Register
-    const registerResponse = await register(userData);
-    expect(registerResponse.status).toBe(201);
+### 1. Plan & Disjoint Slicing
+Before editing code, the agent produces a short file plan (files created/modified, test files, migration rollback) and confirms it stays inside the slice's file ownership boundaries.
 
-    // Login
-    const loginResponse = await login(credentials);
-    expect(loginResponse.status).toBe(200);
+### 2. Iterative Build + Deterministic Hooks
+For each requirement in `feature_list.json`:
+1. Write or update failing tests first (TDD where practical).
+2. Implement the vertical slice cleanly.
+3. Let deterministic **agent hooks** (`PostToolUse` format/lint/typecheck) and targeted tests verify every edit immediately.
+4. Flip `"passes": true` in `feature_list.json` only after the requirement's test command exits `0`.
 
-    // Access protected resource
-    const token = loginResponse.body.data.token;
-    const profileResponse = await getProfile(token);
-    expect(profileResponse.status).toBe(200);
-  });
-});
-```
-
-### Performance Tests
-Benchmark critical operations:
-```typescript
-// tests/performance/auth.benchmark.js
-describe('Authentication Performance', () => {
-  it('should handle 100 concurrent logins', async () => {
-    const startTime = Date.now();
-    const promises = Array(100).fill().map(() => login());
-    await Promise.all(promises);
-    const duration = Date.now() - startTime;
-    
-    expect(duration).toBeLessThan(5000); // 5 seconds
-  });
-});
-```
-```
-
-### Success Metrics
-
-```markdown
-## Success Metrics
-
-### Technical Metrics
-- ✅ Test coverage ≥85%
-- ✅ Build time <5 minutes
-- ✅ API response time <200ms (95th percentile)
-- ✅ Error rate <0.1%
-- ✅ Zero linting errors
-- ✅ Zero TypeScript errors
-- ✅ All security scans pass
-
-### Business Metrics (if applicable)
-- User adoption rate
-- Feature usage metrics
-- Performance improvements
-- Error reduction
-- Time saved
-
-### AI-Specific Metrics (for AI features)
-- Model accuracy ≥90%
-- Hallucination rate <2%
-- Response latency <1s
-- User satisfaction ≥4.0/5.0
-```
-
-## Implementation Workflow
-
-### 1. Pre-Implementation Planning
-Before writing code, agent should:
-
-```markdown
-Provide implementation plan:
-1. List all files to be created/modified
-2. Outline step-by-step implementation sequence
-3. Identify potential breaking changes
-4. Describe rollback strategy
-5. List all dependencies to install
-```
-
-### 2. Iterative Development
-Agent should work in this loop:
-
-```markdown
-For each requirement:
-1. Implement the feature
-2. Write/update tests
-3. Run tests: `npm test`
-4. Fix any failures
-5. Verify against acceptance criteria
-6. Move to next requirement
-```
-
-### 3. Quality Verification
-After implementation:
-
-```markdown
-Quality checklist:
-- [ ] All tests pass: `npm test`
-- [ ] Coverage meets threshold: `npm run coverage`
-- [ ] No linting errors: `npm run lint`
-- [ ] No type errors: `npm run typecheck`
-- [ ] Build succeeds: `npm run build`
-- [ ] Documentation generated: `npm run docs`
-- [ ] Security scan passes: `npm audit`
-```
+### 3. Independent Fresh-Context Review
+Before opening a PR or merging a worktree:
+- Spawn a **fresh-context reviewer subagent** with only the PRD slice, `feature_list.json`, and `git diff`.
+- Require it to check for missed acceptance criteria, scope creep, weakened/skipped tests, security flaws, and adherence to `AGENTS.md`.
 
 ### 4. Git Integration
-Commit with standards:
+Commit cleanly with Conventional Commits (`feat(auth): implement Argon2id login and JWT middleware`).
 
-```markdown
-Commit message format (Conventional Commits):
-feat(auth): add JWT authentication middleware
-
-- Implement token generation and validation
-- Add authentication middleware for protected routes
-- Include comprehensive test suite (95% coverage)
-- Update API documentation
-
-Closes #123
-```
+---
 
 ## Reference Files
 
-This skill includes detailed reference documentation:
-
-### references/best-practices.md
-Deep dive into PRD best practices:
-- Specificity requirements
-- Example-driven documentation
-- Self-verification patterns
-- LLM-as-a-Judge evaluation
-- Context engineering techniques
-
-Read when creating complex PRDs or facing common pitfalls.
-
-### references/anti-patterns.md
-Common mistakes to avoid:
-- Vague requirements
-- Assumed context
-- Scope creep enablers
-- Context bloat
-- Missing constraints
-
-Consult when reviewing PRDs or troubleshooting agent issues.
-
-### references/agents-context.md
-Understanding LLM Coding Agents:
-- Agent autonomy levels
-- Claude Code, Cursor, Devin, Aider capabilities
-- Context file systems (AGENTS.md, CLAUDE.md, .cursorrules)
-- Context window management
-- Tool integration (MCP)
-
-Read when optimizing for specific agents or understanding agent behavior.
-
-## Examples
-
-### Example 1: Simple Feature Addition
-**User Request:** "Create a PRD for adding email verification to our user registration"
-
-**Response:**
-```markdown
-# PRD: Email Verification Feature
-
-## Executive Summary
-Add email verification to user registration to reduce spam accounts and ensure valid contact information.
-
-## Phase 1: Email Verification (Estimated: 4-5 hours)
-
-### Scope
-- Email verification token generation
-- Verification email sending
-- Email verification endpoint
-- Update user model with verified status
-
-### Explicit Exclusions
-- ❌ Password reset (separate feature)
-- ❌ Email change verification (future enhancement)
-- ❌ SMS verification (future consideration)
-
-### Requirements
-
-[REQ-001] Generate Verification Token (MUST)
-Generate secure random token when user registers.
-
-Acceptance Criteria:
-- [ ] Token is cryptographically secure (32 bytes)
-- [ ] Token expires after 24 hours
-- [ ] Token is unique per user
-- [ ] Token is stored hashed in database
-
-Implementation: Use crypto.randomBytes(32).toString('hex')
-Test: `npm test -- tests/auth/verification-token.test.js`
-...
-```
-
-### Example 2: Complex Multi-Phase Project
-**User Request:** "Create a PRD for building a real-time collaborative document editor"
-
-**Response:**
-```markdown
-# PRD: Real-Time Collaborative Document Editor
-
-## Executive Summary
-Build Google Docs-style collaborative document editing with real-time synchronization, conflict resolution, and presence indicators.
-
-## Phased Implementation
-
-### Phase 1: Basic Document Management (Week 1)
-Scope: CRUD operations for documents, no real-time features yet
-Exclusions: Real-time sync, collaboration, presence
-Requirements: 15 specific requirements with test criteria
-...
-
-### Phase 2: WebSocket Infrastructure (Week 2)
-Scope: Real-time communication foundation
-Prerequisites: Phase 1 complete, Redis installed
-Requirements: 12 specific requirements
-...
-
-### Phase 3: Operational Transformation (Week 3)
-Scope: Conflict resolution for concurrent edits
-Prerequisites: Phase 2 complete
-Requirements: 18 specific requirements with algorithm specs
-...
-
-[Each phase includes full specification as shown in templates above]
-```
+| File | Purpose |
+|------|---------|
+| [`references/best-practices.md`](references/best-practices.md) | SDD specificity, deterministic hooks, fresh-context subagent review, `git worktree` parallelism, conformance testing, context engineering |
+| [`references/anti-patterns.md`](references/anti-patterns.md) | Common PRD failure modes (vague specs, monolithic slices, implicit deps, missing constraints) with corrected examples |
+| [`references/agents-context.md`](references/agents-context.md) | Modern coding agent ecosystem, `AGENTS.md`, `.cursor/rules/*.mdc`, `.github/instructions/*.instructions.md`, `.agents/skills/`, MCP context trade-offs |
 
 ## Templates
 
-### assets/prd-template.md
-Complete PRD template ready to customize.
-Copy and fill in for new projects.
+| Template | Purpose |
+|----------|---------|
+| [`assets/prd-template.md`](assets/prd-template.md) | Lean, SDD-ready full PRD template with vertical slices and `feature_list.json` schema |
+| [`assets/phase-template.md`](assets/phase-template.md) | Single vertical-slice / phase specification template with file-ownership bounds |
+| [`assets/requirements-template.md`](assets/requirements-template.md) | Crisp individual requirement specification template |
 
-### assets/phase-template.md
-Template for individual phase specifications.
-Use when adding phases to existing PRDs.
+---
 
-### assets/requirements-template.md
-Template for writing individual requirements.
-Ensures consistency in requirement documentation.
+## Examples
+
+### Example 1: Focused Feature Slice
+**User Request:** "Create a PRD for adding email verification to user registration"
+
+````markdown
+# PRD: Email Verification
+
+## Executive Summary
+Add cryptographically secure email verification to user registration to prevent unverified spam accounts.
+
+## Slice 1: Email Verification Core (6 requirements)
+
+### Scope
+- Verification token generation (32 random bytes, stored as SHA-256 hash)
+- Transactional verification email dispatch via queue
+- `POST /api/auth/verify-email` endpoint + `users.email_verified_at` column
+
+### Explicit Exclusions
+- ❌ Password reset (separate spec)
+- ❌ Email address change verification (Slice 2)
+- ❌ SMS / phone verification (non-goal)
+
+### Sample Requirement
+**[REQ-001] Generate Verification Token** (MUST)
+- [ ] Generates 32-byte token via `crypto.randomBytes(32).toString('hex')`
+- [ ] Stores only SHA-256 digest in `email_verification_tokens` with 24h TTL
+- [ ] Single-use: verifying marks token consumed atomically
+- Test: `npx vitest run tests/auth/verification-token.test.ts`
+````
+
+### Example 2: Multi-Slice Collaborative Document Editor
+**User Request:** "Create a PRD for building a real-time collaborative document editor"
+
+````markdown
+# PRD: Real-Time Collaborative Document Editor
+
+## Executive Summary
+Build a multi-user collaborative document editor with conflict-free real-time synchronization, offline editing, and live presence indicators.
+
+## Vertical Slices
+
+### Slice 1: Document Persistence & CRUD (8 requirements)
+- Scope: Create/read/update/delete documents in PostgreSQL 17/18 with version history snapshots
+- Exclusions: WebSockets, CRDT sync, live cursors
+
+### Slice 2: CRDT Sync Engine & WebSocket Transport (10 requirements)
+- Scope: Conflict-free replicated data types (**CRDTs via Yjs or Automerge**) over WebSockets with Valkey 8 / Redis 8 pub/sub fan-out across server instances
+- Prerequisites: Slice 1 complete, Valkey 8 running
+- Exclusions: Presence cursors, commenting, offline conflict UI
+
+### Slice 3: Presence, Awareness & Offline Reconnect (7 requirements)
+- Scope: Live collaborator cursors, awareness protocol, automatic CRDT state merge on reconnect
+- Prerequisites: Slice 2 complete
+````

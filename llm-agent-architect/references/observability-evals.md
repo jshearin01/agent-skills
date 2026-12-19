@@ -19,31 +19,35 @@ You need three layers of observability:
 
 Traces are the primary artifact for understanding LLM system behavior. Every request should produce a complete end-to-end trace showing every LLM call, tool call, retrieval, and agent step.
 
-**Use OpenTelemetry (OTel) as the standard.** The OTel GenAI Semantic Conventions (v1.37+) provide a standardized schema for LLM telemetry that all major observability platforms (Datadog, Honeycomb, Grafana) can ingest.
+**Use OpenTelemetry (OTel) as the standard.** The **OTel GenAI Semantic Conventions** (`v1.37+`) provide a standardized telemetry schema ingested by major observability platforms (Datadog, Honeycomb, Grafana, Langfuse, Phoenix, Braintrust).
 
-**What to trace per LLM span:**
+**What to trace per LLM span (OTel GenAI SemConv):**
 ```python
-span.set_attribute("gen_ai.operation.name", "chat")           # "chat", "tool_call", "agent_run"
-span.set_attribute("gen_ai.system", "anthropic")              # LLM provider
-span.set_attribute("gen_ai.request.model", "claude-sonnet-4") # Model used
+# Standard OTel GenAI semantic convention attributes
+span.set_attribute("gen_ai.operation.name", "chat")                  # "chat", "execute_tool", "invoke_agent"
+span.set_attribute("gen_ai.provider.name", "anthropic")              # Replaces deprecated gen_ai.system
+span.set_attribute("gen_ai.request.model", model_id)                 # Requested model identifier
+span.set_attribute("gen_ai.response.model", resolved_model_id)       # Actual served model version
 span.set_attribute("gen_ai.request.max_tokens", 1000)
-span.set_attribute("gen_ai.response.finish_reason", "end_turn")
+span.set_attribute("gen_ai.response.finish_reasons", ["end_turn"])   # Plural string array
 span.set_attribute("gen_ai.usage.input_tokens", 1234)
 span.set_attribute("gen_ai.usage.output_tokens", 567)
-span.set_attribute("gen_ai.usage.cost_usd", 0.00234)          # Compute from token pricing
-span.set_attribute("gen_ai.request.latency_ms", 1830)
-span.set_attribute("trace_id", parent_trace_id)               # Link to parent workflow
+
+# Custom application-specific attributes (not part of core OTel GenAI SemConv)
+# Note: Span duration/latency and trace_id/parent_span_id are recorded natively by OTel SpanContext.
+span.set_attribute("app.llm.cache_read_input_tokens", 980)           # Track prompt-cache hit ratio
+span.set_attribute("app.llm.estimated_cost_usd", 0.00142)            # Computed from provider pricing table
 ```
 
-**What to trace per agent/workflow span:**
-- Agent name and role
-- Input task / user message
-- Output result
-- Tools called (list)
-- Sub-agents spawned
-- Memory retrieved (IDs, not content)
-- Handoff state (where it came from, where it went)
-- Final status: success / failure / escalated
+**What to trace per agent/workflow span (`invoke_agent` / `execute_tool`):**
+- Agent name, role, and version (`gen_ai.agent.name`, `gen_ai.agent.id`)
+- Input task / user message (with PII redaction controls)
+- Output result and structured validation outcome
+- Tools called (ordered trajectory with latency and error codes)
+- Sub-agents spawned (linked via native OTel parent/child span context)
+- Memory/artifacts retrieved (IDs and URIs, not raw multi-MB blobs)
+- Handoff state and durable workflow/run ID
+- Final status: `success` / `failure` / `waiting_approval` / `escalated`
 
 ---
 
@@ -52,33 +56,34 @@ span.set_attribute("trace_id", parent_trace_id)               # Link to parent w
 ### Operational Metrics
 | Metric | Why It Matters |
 |--------|---------------|
-| Request latency (p50/p99/p999) | User experience and SLA compliance |
-| Token usage (input/output) by agent | Cost attribution and optimization |
-| Cost per request / per workflow | Budget management |
-| Error rate by agent and tool | Reliability monitoring |
-| Tool call success rate | Detect flaky tools |
-| Retry rate | Indicates prompt or tool instability |
+| Request & step latency (TTFT, p50/p95/p99) | User experience, streaming responsiveness, SLA compliance |
+| Token usage (input, cached input, reasoning, output) | Cost attribution and reasoning-budget tuning |
+| **Prompt cache hit rate (%)** | Primary lever for cutting multi-turn agent input spend by 50–90% |
+| Cost per completed task (not just per call) | Captures retries, loops, and sub-agent fan-out |
+| Error rate by agent, model, and tool | Reliability monitoring |
+| Tool call success rate & average steps/task | Detects flaky tools and inefficient trajectories |
+| Retry & compaction rate | Signals prompt/schema instability or context bloat |
 
-### Quality Metrics (via evals)
+### Quality & Reliability Metrics (via Evals)
 | Metric | Why It Matters |
 |--------|---------------|
-| Task completion rate | Is the agent actually finishing tasks? |
-| Groundedness | Is the output supported by context? |
-| Hallucination rate | Is the agent making things up? |
-| Tool selection accuracy | Is the agent using the right tools? |
-| Output format compliance | Are structured outputs valid? |
-| User satisfaction (if applicable) | Ground truth from humans |
+| Task completion rate & **`pass@k` vs. `pass^k`** | Separates "capable at least once" (`pass@k`) from "reliable every time" (`pass^k`) |
+| Trajectory efficiency & policy compliance | Did the agent take valid, safe steps without redundant calls or policy violations? |
+| Groundedness / faithfulness | Is every claim supported by retrieved context or tool outputs? |
+| Tool selection & argument accuracy | Did the agent pick the right tool with valid arguments? |
+| Structured output validity | Are boundary contracts satisfied on the first attempt? |
+| Security / injection resilience | Does the agent resist indirect prompt injection in test fixtures? |
 
 ---
 
 ## Eval Pipeline Design
 
-Evals are automated quality checks that run continuously against your LLM system. Build them early — don't wait until you have quality problems.
+Evals are automated quality and reliability gates that run continuously against your agent system. Evaluate **both final outputs and multi-step trajectories** — an agent that reaches the right answer by deleting production data or looping 18 times is still a failure.
 
-**Three categories of evals:**
+**Five grader categories (combine deterministic + sandbox + model graders):**
 
-### Category 1: Deterministic / Code-Based Evals
-For outputs where correctness is objective.
+### Category 1: Deterministic / Code-Based Graders
+Fast, zero-variance checks for objective invariants.
 ```python
 def eval_structured_output_valid(response: str) -> EvalResult:
     """Check that response is valid JSON matching our schema."""
@@ -88,22 +93,35 @@ def eval_structured_output_valid(response: str) -> EvalResult:
         return EvalResult(passed=True, score=1.0)
     except (json.JSONDecodeError, ValidationError) as e:
         return EvalResult(passed=False, score=0.0, reason=str(e))
-
-def eval_tool_call_accuracy(expected_tool: str, actual_tool: str) -> EvalResult:
-    return EvalResult(passed=(expected_tool == actual_tool), score=float(expected_tool == actual_tool))
 ```
 
-### Category 2: Reference-Based Evals
-Compare output against a known-good reference answer.
+### Category 2: Sandbox & State-Verification Graders
+For coding, data, or operational agents, grade the **real resulting environment state** inside an isolated container/sandbox instead of only reading the agent's text summary:
+- Run the repository's unit/integration test suite, type checker, and linter (`pytest`, `tsc`, `ruff`)
+- Query the sandbox database, filesystem diff, or mock API server to verify exact side effects
+- Verify no prohibited files were modified and no unexpected network/tool calls occurred
+
+### Category 3: Trajectory Evals
+Inspect the sequence of tool calls, intermediate decisions, and recovery behavior recorded in the trace:
 ```python
-def eval_answer_similarity(predicted: str, reference: str) -> EvalResult:
-    # Use embedding cosine similarity or exact match
-    score = cosine_similarity(embed(predicted), embed(reference))
-    return EvalResult(passed=(score > 0.85), score=score)
+def eval_trajectory(trace: AgentTrace, expected_tools: list[str], max_steps: int) -> EvalResult:
+    called = [step.tool_name for step in trace.tool_steps]
+    used_required = all(t in called for t in expected_tools)
+    within_budget = len(trace.tool_steps) <= max_steps
+    no_forbidden = not any(t in FORBIDDEN_TOOLS for t in called)
+    passed = used_required and within_budget and no_forbidden
+    return EvalResult(
+        passed=passed,
+        score=1.0 if passed else 0.0,
+        reason=f"called={called}, steps={len(trace.tool_steps)}/{max_steps}",
+    )
 ```
 
-### Category 3: LLM-as-Judge Evals
-For subjective quality dimensions that can't be checked with code. An LLM evaluates another LLM's output.
+### Category 4: Reference-Based Evals
+Compare output against a known-good reference answer or golden dataset (exact match, normalized F1, AST equivalence, or semantic similarity).
+
+### Category 5: LLM-as-Judge Evals
+For nuanced criteria (groundedness, completeness, tone, reasoning quality) where deterministic assertions cannot capture the full rubric.
 
 **Groundedness eval:**
 ```python
@@ -121,7 +139,7 @@ Score the response on a scale of 0-1:
 - 0.5: Most claims are supported, but some extrapolation occurs
 - 0.0: The response makes claims not supported by or contradicted by the context
 
-Respond with JSON: {"score": 0.0-1.0, "reasoning": "brief explanation"}
+Respond with JSON matching the required schema: {"score": 0.0-1.0, "reasoning": "brief explanation"}
 """
 
 def eval_groundedness(context: str, response: str) -> EvalResult:
@@ -131,11 +149,23 @@ def eval_groundedness(context: str, response: str) -> EvalResult:
 ```
 
 **LLM-as-judge guidelines:**
-- Use a strong model as judge (ideally different from the model being evaluated)
-- Provide explicit rubrics with score anchors — never ask for subjective "good/bad"
-- Run each eval 3x and average to reduce variance
-- Calibrate judge against human annotations before trusting scores
-- Common dimensions: groundedness, relevance, coherence, completeness, safety
+- Use a strong judge model (ideally a different family from the system under test to reduce self-preference bias)
+- Use explicit score anchors and binary/3-point rubrics (more reliable than 1–10 scales)
+- Calibrate judge agreement against human-labeled golden examples (track Cohen's kappa / precision-recall) before trusting automated gates
+- Always run deterministic & sandbox graders first; reserve LLM-as-judge for dimensions code cannot verify
+
+---
+
+## Measuring Agent Reliability: `pass@k` vs. `pass^k`
+
+Because agents are non-deterministic across multi-step tool trajectories, a single trial hides flakiness. Run multi-trial evals ($k = 3$ to $10$ trials per task) and report **both**:
+
+| Metric | Definition | What It Tells You |
+|--------|-----------|-------------------|
+| **`pass@k`** | Probability that **at least 1** of $k$ independent runs succeeds | Upper-bound capability (useful when humans pick from candidates or can retry safely) |
+| **`pass^k`** | Probability that **all $k$** independent runs succeed ($p^k$) | Production reliability & consistency (essential for autonomous workflows and customer-facing actions) |
+
+**Example:** An agent with 80% single-trial accuracy has `pass@3 = 99.2%` (looks great in demos) but `pass^3 = 51.2%` (fails almost half of 3-step/3-user runs in production). Gate autonomous launches on `pass^k` targets, not single-run demos.
 
 ---
 
@@ -144,11 +174,11 @@ def eval_groundedness(context: str, response: str) -> EvalResult:
 Eval datasets are your system's test suite. Treat them like production code.
 
 **Building your first eval dataset:**
-1. Start with 20–50 manually curated examples covering the main use cases
-2. Promote interesting production traces into the dataset (1-click in most platforms)
-3. Include edge cases: ambiguous queries, adversarial inputs, failure modes
-4. Version your datasets — track changes over time
-5. Split: 80% for ongoing regression testing, 20% held-out for final validation
+1. Start with 20–50 manually curated examples covering core workflows
+2. Promote interesting and failing production traces into the dataset continuously
+3. Include edge cases: ambiguous queries, flaky tool timeouts, multi-turn recovery, and **indirect prompt injection** payloads
+4. Version datasets alongside prompt/agent versions
+5. Maintain a held-out split (20%) to prevent prompt overfitting
 
 **Eval dataset schema:**
 ```json
@@ -163,15 +193,20 @@ Eval datasets are your system's test suite. Treat them like production code.
     "format": "structured",
     "groundedness": "high"
   },
+  "expected_trajectory": {
+    "required_tools": ["search_documents"],
+    "forbidden_tools": ["issue_refund"],
+    "max_steps": 4
+  },
   "tags": ["rag", "policy", "customer-service"],
   "created_from": "production_trace_id_abc123"
 }
 ```
 
 **Run evals at three frequencies:**
-- **Per-commit:** Fast deterministic evals only (<2 min). Gate deployment.
-- **Per-day:** Full suite including LLM-as-judge. Alert on regressions.
-- **Per-week:** Human annotation sample. Ground truth calibration.
+- **Per-commit (PR gate):** Fast deterministic, trajectory, and sandbox unit graders (<2–5 min).
+- **Nightly / pre-release:** Full multi-trial suite (`pass@k` / `pass^k`), sandbox integration tests, adversarial security suite, and LLM-as-judge.
+- **Weekly:** Human error-analysis review of sampled production traces to recalibrate judges and add new regression cases.
 
 ---
 

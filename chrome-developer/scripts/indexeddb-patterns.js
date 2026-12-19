@@ -215,10 +215,12 @@ export class VectorStore {
   }
 
   async insert(collection, text, embedding, metadata = {}) {
+    // IndexedDB natively stores Float32Array via the Structured Clone algorithm (compact & fast)
+    const vec = embedding instanceof Float32Array ? embedding : new Float32Array(embedding);
     return this.db.add('vectors', {
       collection,
       text,
-      embedding: Array.from(embedding), // Float32Array → plain array (IDB cannot serialize typed arrays directly)
+      embedding: vec,
       metadata,
       tags: metadata.tags ?? [],
       createdAt: Date.now(),
@@ -230,10 +232,11 @@ export class VectorStore {
     const tx = this.db.transaction('vectors', 'readwrite');
     const results = [];
     for (const item of items) {
+      const vec = item.embedding instanceof Float32Array ? item.embedding : new Float32Array(item.embedding);
       const id = await tx.store.add({
         collection,
         text: item.text,
-        embedding: Array.from(item.embedding),
+        embedding: vec,
         metadata: item.metadata ?? {},
         tags: item.metadata?.tags ?? [],
         createdAt: Date.now(),

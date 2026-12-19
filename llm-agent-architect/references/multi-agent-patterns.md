@@ -112,7 +112,7 @@ Orchestrator ──── ──├→ Worker B (domain 2) ─┼──→ Merge
 
 **When NOT to parallelize:** Tasks where Worker B needs Worker A's output first; tasks so small that coordination overhead dominates.
 
-**Routing rules (embed in orchestrator's CLAUDE.md or system prompt):**
+**Routing rules (embed in the orchestrator's system prompt or repo `AGENTS.md` instructions):**
 ```
 ## Parallel Dispatch Rules
 - Dispatch parallel agents when subtasks are domain-independent
@@ -167,6 +167,65 @@ Strategy C: Rule-based routing (deterministic, cheapest)
 
 ---
 
+## Cross-Boundary Agent Protocols & Progressive Disclosure
+
+Modern multi-agent systems standardize three distinct interfaces instead of reinventing bespoke glue code:
+
+| Layer | Standard | Purpose |
+|-------|----------|---------|
+| **Agent ↔ Tools & Data** | **MCP (`2026-07-28`)** | Connects an agent to external APIs, databases, and resources (see `references/tool-calling.md`) |
+| **Agent ↔ Agent (Cross-Service / Cross-Org)** | **A2A v1.0** | Discovers and delegates tasks to remote, opaque agents across teams, runtimes, or organizations |
+| **Agent ↔ Reusable Instructions** | **Agent Skills (`SKILL.md`)** | Progressively loads domain workflows, scripts, and references only when relevant |
+
+### A2A v1.0 (Agent2Agent Protocol)
+Governed under **Linux Foundation AI & Data** (incorporating IBM's former ACP effort), **A2A v1.0** standardizes peer-to-peer and orchestrator-to-remote-agent delegation without exposing internal prompts, memory, or tool implementations.
+
+- **Discovery via Agent Cards:** Remote agents publish a machine-readable `/.well-known/agent-card.json` describing capabilities, supported input/output modalities, streaming/push support, and authentication schemes (OAuth 2.1, mTLS, API keys).
+- **Task lifecycle:** Clients submit tasks and track durable states (`submitted`, `working`, `input-required`, `completed`, `failed`, `canceled`) over HTTP/JSON-RPC, gRPC, or SSE streaming / webhook push notifications for long-running work.
+- **When to use A2A vs. in-process sub-agents:**
+  - Use **in-process sub-agents / SDK handoffs** when all agents live in the same repo, trust boundary, and runtime (lower latency, shared prompt caching).
+  - Use **A2A v1.0** when delegating across organizational boundaries, separate microservices, polyglot stacks, or third-party vendor agents where internals must stay opaque.
+
+### Agent Skills (`SKILL.md`) — Progressive Disclosure
+Instead of spawning a separate agent for every specialty or bloating the system prompt with every SOP, package procedural expertise as **Agent Skills**:
+1. **Discovery (always loaded, tiny):** Only each skill's YAML frontmatter (`name` + `description`) sits in the base prompt (~50–100 tokens/skill).
+2. **Activation (on demand):** When a task matches, the agent reads the skill's `SKILL.md` instructions.
+3. **Deep execution (on demand):** Supporting `references/`, `scripts/`, and `assets/` are read or executed only when needed.
+
+This often replaces a sprawling multi-agent hierarchy with a single well-tooled agent plus modular skills.
+
+---
+
+## Durable Execution for Multi-Agent Workflows
+
+In-memory `for` loops lose progress on crashes, deployments, rate limits, or multi-hour human approvals. Wrap multi-agent orchestration in a **durable execution engine** when workflows span multiple minutes, external writes, or HITL pauses:
+
+| Runtime | Strength | Best Fit |
+|---------|----------|----------|
+| **Temporal** | Mature deterministic replay, signals/queries, polyglot SDKs | Enterprise multi-step workflows, long-running HITL approvals |
+| **Restate** | Lightweight durable RPC, virtual objects, built-in state & sagas | Low-latency stateful agents, microservices, TypeScript/Python/Rust |
+| **Cloudflare Workflows / Durable Objects** | Edge-native durable steps + per-session stateful actors | Serverless multi-tenant web/agent backends at global edge |
+| **LangGraph Checkpointers** | Graph state snapshots + interrupt/resume primitives | Python/TS agent graphs already built on LangGraph |
+
+**Rule:** Make each LLM call and external tool call a discrete durable step/activity with explicit retry policies and idempotency keys, so replays never duplicate LLM spend or write side effects.
+
+---
+
+## Modern Agent SDK Selection
+
+Choose the lightest framework that gives you typed tools, tracing, and handoffs without hiding the prompt:
+
+| SDK | Core Strengths | Best Fit |
+|-----|---------------|----------|
+| **Claude Agent SDK** | Built-in agentic loop, sandboxed file/bash tools, sub-agents, hooks, MCP & Agent Skills support | Autonomous coding, research, and computer/filesystem workflows |
+| **OpenAI Agents SDK** | Minimalist primitives (Agents, Handoffs, Guardrails, Sessions), native Responses API & tracing | Multi-agent triage/handoff apps in Python/TypeScript |
+| **Google ADK (Agent Development Kit)** | Code-first modular orchestration (sequential/parallel/loop), native A2A & MCP, built-in evals | Polyglot enterprise & Google Cloud / Gemini-centered systems |
+| **PydanticAI** | Strict type safety, dependency injection, model-agnostic structured outputs, OTel native | Production Python backends needing strong schema guarantees |
+| **LangGraph** | Explicit cyclic state machines, time-travel checkpointing, fine-grained HITL interrupts | Complex stateful workflow graphs with deterministic control flow |
+| **Raw Provider SDKs** | Zero abstraction overhead, full control over prompt cache layout & compaction | High-scale, latency/cost-sensitive production loops |
+
+---
+
 ## Inter-Agent Communication: Schema Standards
 
 Free-text handoffs are the #1 source of context loss and bugs. Treat agent-to-agent communication like a versioned API.
@@ -182,6 +241,7 @@ Free-text handoffs are the #1 source of context loss and bugs. Treat agent-to-ag
   "outputFormat": "Description or JSON schema of expected output",
   "context": {
     "relevant_prior_work": "Summary only, not full history",
+    "artifact_refs": ["s3://bucket/run-123/analysis.md"],
     "tool_state": {},
     "constraints": []
   },
@@ -202,29 +262,29 @@ Free-text handoffs are the #1 source of context loss and bugs. Treat agent-to-ag
 
 ## Context Window Management in Multi-Agent Systems
 
-The context window is the agent's entire reality. Manage it deliberately.
+Modern frontier models offer **200K–1M+ token** windows, but **effective context** degrades well before the raw ceiling due to context rot. Multi-agent architectures remain valuable primarily for **context isolation** and **privilege separation**.
 
 **The "game of telephone" problem:** Each handoff risks compressing, losing, or distorting information. Mitigate by:
-- Having sub-agents write large outputs directly to external storage; pass a reference, not the content
-- Summarizing completed phases before spawning new agents
-- Maintaining a structured "research plan" or "task state" document that any agent can retrieve
+- Having sub-agents write large outputs directly to shared files or object storage; pass a reference + concise summary, not the raw blob
+- Compacting completed phases before spawning new agents
+- Maintaining a structured `plan.md` or machine-readable task-state file that any agent can read directly
 
-**Context budget allocation:**
+**Effective working-context budget (per worker on 200K–1M+ models):**
 ```
-System prompt:          ~1,000–3,000 tokens (fixed)
-Task description:       ~500–1,000 tokens
-Relevant memory/RAG:    ~2,000–5,000 tokens
-Tool outputs:           ~1,000–3,000 tokens
-Conversation history:   ~1,000–2,000 tokens (summarize aggressively)
-Output buffer:          ~1,000–2,000 tokens
-─────────────────────────────────────────
-Total budget:           ~128K tokens (manage to ~20K for safety)
+Static cached prefix (system + tools): ~3,000–8,000 tokens (cached across turns)
+Task handoff + artifact pointers:      ~1,000–3,000 tokens
+Relevant memory / retrieved slices:    ~4,000–12,000 tokens
+Active tool outputs (prune old ones):  ~10,000–30,000 tokens
+Reasoning + output headroom:           ~8,000–32,000 tokens
+─────────────────────────────────────────────────────────────
+Target working set:                    ~25K–85K tokens (compact before quality drops)
+Raw model window:                      200K–1M+ tokens
 ```
 
-**Context overflow strategy:**
-- Spawn fresh sub-agents with clean context windows for new phases
-- Pass only the essential "handoff" document to the new agent
-- Store full history in external memory; retrieve selectively
+**Context isolation & overflow strategy:**
+- Spawn fresh sub-agents with clean context windows for noisy exploration or independent review (avoids same-context confirmation bias)
+- Clear stale tool results before resorting to lossy summarization
+- Store full artifacts and history externally; retrieve or read specific slices on demand
 
 ---
 
@@ -232,10 +292,12 @@ Total budget:           ~128K tokens (manage to ~20K for safety)
 
 | Anti-Pattern | Problem | Fix |
 |-------------|---------|-----|
-| Mega-agent with 30+ tools | Poor tool selection, high token cost | Split into specialized agents |
-| Free-text handoffs | Context loss, parsing errors | Use validated JSON schemas |
-| Unlimited handoff depth | Infinite loops, runaway cost | Enforce max_depth and timeout |
-| All-sequential pipelines | Slow, doesn't use parallelism | Identify and parallelize independent tasks |
-| Orchestrator executing tasks | Context bloat, unclear responsibility | Orchestrator plans only; workers execute |
-| Vague worker invocations | Duplicate work, missed coverage | Include scope, format, tool access, and boundaries |
-| Over-parallelizing | Coordination overhead dominates | Group micro-tasks; 3–7 workers is typical |
+| Mega-agent with 30+ upfront tools | Poor tool selection, bloated prompt, cache churn | Scope per role, use deferred tool search, or use a sandboxed harness + Agent Skills |
+| Unnecessary multi-agent splits | High latency, token overhead, game-of-telephone loss | Start with one agent + skills; split only for context isolation, parallelism, or security |
+| Free-text handoffs | Context loss, parsing errors | Use validated JSON schemas + artifact references |
+| Unlimited handoff depth | Infinite loops, runaway cost | Enforce `max_depth`, token budget, and wall-clock timeout |
+| All-sequential pipelines | Slow, wastes wall-clock time | Identify and parallelize independent tasks |
+| Orchestrator executing heavy subtasks | Context rot in planner | Orchestrator plans/synthesizes; workers execute in isolated contexts |
+| Same-context self-review | Confirmation bias misses subtle defects | Use a fresh-context reviewer sub-agent |
+| Fragile in-memory loops for long workflows | Crashes lose progress or repeat side effects | Use durable execution (Temporal/Restate/Workflows) + idempotency keys |
+

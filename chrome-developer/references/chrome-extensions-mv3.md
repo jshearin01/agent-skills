@@ -240,11 +240,11 @@ const prefs = await ExtensionState.get('userPrefs');
 
 | Storage | Sync across devices | Quota | Persistence | Notes |
 |---------|---------------------|-------|-------------|-------|
-| `chrome.storage.local` | ❌ | 5MB (extendable to 10MB with `unlimitedStorage`) | Until cleared | Fast, recommended default |
+| `chrome.storage.local` | ❌ | 10MB default (Chrome 114+); unlimited with `unlimitedStorage` permission | Until cleared | Fast, recommended default |
 | `chrome.storage.sync` | ✅ Chrome account | 100KB total, 8KB/item | Until cleared | Throttled writes (1800/hr) |
 | `chrome.storage.session` | ❌ | 10MB | Session only | In-memory, fast |
 | `chrome.storage.managed` | N/A | Enterprise policy | Read-only | Set by admins |
-| `IndexedDB` | ❌ | Large (disk-based) | Until cleared | Only in popup/options/offscreen |
+| `IndexedDB` | ❌ | Large (disk-based, GB-scale) | Until cleared | Works in MV3 Service Workers, popups, options, and offscreen docs |
 
 ```js
 // Storage change listener
@@ -494,7 +494,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 ### Dynamic Rules (updated at runtime)
 
 ```js
-// Add rules at runtime (max 5000 dynamic rules)
+// Add rules at runtime (up to 30,000 dynamic rules since Chrome 121;
+// up to 5,000 of those may be unsafe/redirect/modifyHeaders rules)
 await chrome.declarativeNetRequest.updateDynamicRules({
   addRules: [
     {
@@ -502,7 +503,9 @@ await chrome.declarativeNetRequest.updateDynamicRules({
       priority: 1,
       action: { type: 'block' },
       condition: {
-        domains: ['tracker.example.com'],
+        // Use requestDomains / initiatorDomains (replaces deprecated `domains`)
+        requestDomains: ['tracker.example.com'],
+        initiatorDomains: ['news.example.org'],
         resourceTypes: ['xmlhttprequest']
       }
     }

@@ -1,42 +1,42 @@
 # Security-by-Design Reference
 
 ## Table of Contents
-1. Security Architecture Principles
+1. Security Architecture Principles & Standards
 2. Authentication Foundation
-3. Authorization Patterns
-4. API Security
-5. Data Protection
-6. Zero Trust Service Mesh
-7. Secrets Management
-8. Security Checklist by Stage
-9. Threat Modeling Lightweight Process
+3. Authorization Patterns (RBAC, ABAC, ReBAC, RLS)
+4. API & Browser Security
+5. Data Protection, TLS 1.3 & Post-Quantum Readiness
+6. Zero Trust & Sidecarless Service Mesh
+7. Secrets Management & Workload Identity
+8. Security & Supply Chain Checklist by Stage
+9. Threat Modeling (STRIDE + AI/Agentic)
 
 ---
 
-## 1. Security Architecture Principles
+## 1. Security Architecture Principles & Standards
 
-These principles come from Saltzer & Schroeder (1975), OWASP, and NIST SP 800-160. They've stood the test of 50 years because they are fundamental truths about secure systems.
+These principles come from Saltzer & Schroeder (1975), **OWASP Top 10:2025**, **OWASP Top 10 for LLM & Agentic Applications (2026)**, **NIST SP 800-160**, **NIST SP 800-63B-4 (2025)**, and **NIST CSF 2.0**.
 
 ### Economy of Mechanism
 Keep security designs as simple as possible. Complex security is broken security — it's harder to verify, harder to maintain, and more likely to contain flaws. Prefer well-understood, battle-tested security libraries over custom implementations.
 
 ### Fail-Safe Defaults
-Base access decisions on permission (allowlist), not exclusion (denylist). When a system fails or encounters an unexpected state, it should deny access by default. A user should have no access until explicitly granted.
+Base access decisions on permission (allowlist), not exclusion (denylist). When a system fails or encounters an unexpected state (OWASP A10:2025), it must **fail closed** and deny access by default. A user or agent should have no access until explicitly granted.
 
 ### Complete Mediation
-Check authorization on every access to every resource. Don't cache authorization decisions longer than necessary. Don't assume that because a user was authorized for request N, they're authorized for request N+1.
+Check authorization on every access to every resource (including inside every API route, Server Action, background job, and MCP tool call). Never rely solely on edge middleware as the only authorization check.
 
 ### Least Privilege
-Every component, service, user, and process should operate with the minimum permissions necessary. Database connections should use read-only credentials when only reading. Services should only have access to the specific resources they need.
+Every component, service, user, and AI agent should operate with the minimum permissions necessary. Database connections should use read-only credentials when only reading. Agents should receive short-lived, delegated, task-scoped tokens — never ambient admin credentials.
 
 ### Defense in Depth
-Never rely on a single security control. Layer your defenses: input validation at the edge AND in the service, authentication at the API gateway AND verified in the service, encryption in transit AND at rest.
+Never rely on a single security control. Layer your defenses: input validation at the edge AND in the service, authentication at the API gateway AND verified in the service, row-level security in the database, and encryption in transit AND at rest.
 
 ### Secure by Default
 The default configuration of any system should be secure. Insecure behavior should require explicit opt-in with clear documentation of the risks. Configuration files, APIs, and frameworks should produce secure behavior when used with default settings.
 
 ### Don't Trust Services
-External services (and even internal ones) should be treated as potentially compromised. Validate all input from other services. Use mTLS for service-to-service communication. Apply rate limiting even to internal APIs.
+External services, internal microservices, and AI tool/MCP outputs should all be treated as potentially untrusted. Validate all inputs across every boundary. Use mTLS / cryptographic workload identity for service-to-service communication and apply rate limits even internally.
 
 ---
 
@@ -49,239 +49,221 @@ Authentication answers: "Who are you?" Get this right early — retrofitting aut
 **Stage 0–1 (most projects)**: Use a managed identity provider.
 - Auth0, Clerk, Firebase Auth, AWS Cognito, or Supabase Auth
 - Why: Authentication is a solved problem with critical security implications. Don't build your own unless you have a specific, justified reason.
-- Implement: OAuth 2.0 / OpenID Connect for user-facing auth, API keys or JWT for service-to-service
+- Implement: **OAuth 2.1 + OpenID Connect** (mandatory **PKCE `S256`** for all clients, exact redirect URI matching, no Implicit or ROPC flows) for user-facing auth; short-lived signed tokens or mTLS for service-to-service.
 
 **Stage 2+ (if needed)**: Self-hosted identity (Keycloak, Ory) for control and compliance.
-- Only when regulatory requirements or scale demands justify the operational cost
+- Only when regulatory requirements or scale demands justify the operational cost.
+
+### Passkeys / WebAuthn (Primary) & Password Standards
+Aligned with **NIST SP 800-63B-4 (2025)**:
+- **Passkeys / WebAuthn (FIDO2)** should be the **primary** phishing-resistant authentication mechanism for both consumers and admin/privileged accounts.
+- Support TOTP (authenticator apps) as a secondary MFA fallback; avoid SMS OTP for high-value accounts.
+- Where passwords are still required: hash with **Argon2id**, screen against known breached-password lists, allow 64+ character passphrases, and avoid arbitrary character-composition rules or forced periodic rotation without compromise evidence.
 
 ### JWT Best Practices
-- Use short-lived access tokens (5–15 minutes) with longer-lived refresh tokens
-- Store refresh tokens server-side (not in localStorage — use httpOnly cookies)
-- Include only necessary claims in the token (user ID, roles — not full profile)
-- Validate tokens on every request (signature, expiration, issuer, audience)
-- Use RS256 (asymmetric) for tokens that cross service boundaries; HS256 (symmetric) only for single-service scenarios
-- Implement token revocation for compromised tokens (blocklist or short token lifetime)
-
-### MFA / Passwordless
-- Require MFA for admin and high-privilege operations from day one
-- Support TOTP (authenticator apps) as baseline; WebAuthn/passkeys as modern option
-- Consider passwordless (magic links, passkeys) for better UX and security
+- Prefer **`EdDSA` (Ed25519)** or **`ES256`** asymmetric signing over `RS256`; use `HS256` only in single-service scenarios with >= 256-bit random secrets.
+- Always pin allowed `algorithms` during verification (prevents `alg: none` and `RS256 -> HS256` algorithm confusion) and validate `exp`, `nbf`, `iss`, and `aud` on every request.
+- Keep access tokens short-lived (5–15 minutes) with rotating refresh tokens stored in `HttpOnly; Secure; SameSite=Lax` cookies (never `localStorage`).
+- Include only minimal claims (subject ID, tenant, minimal scopes — never sensitive PII).
+- Consider sender-constrained tokens (**DPoP** or mTLS-bound tokens) for high-security APIs.
 
 ---
 
-## 3. Authorization Patterns
+## 3. Authorization Patterns (RBAC, ABAC, ReBAC, RLS)
 
-Authorization answers: "What are you allowed to do?" This is where most security bugs live.
+Authorization answers: "What are you allowed to do?" Broken Access Control (OWASP A01:2025) remains the #1 web risk.
 
 ### Role-Based Access Control (RBAC)
-**When**: Most applications. Clear roles with predictable permissions.
+**When**: Straightforward applications with coarse, predictable roles.
 ```
 Roles: admin, editor, viewer
 Permissions: create_post, edit_post, delete_post, view_post
 Mapping: admin → all, editor → create/edit/view, viewer → view
 ```
 - Keep roles coarse-grained (under 10 roles)
-- Map permissions to roles, then assign roles to users
-- Check permissions in code, not roles (if user.has_permission("edit_post"), not if user.role == "admin")
+- Check permissions in code (`user.has_permission("edit_post")`), not hardcoded role names
 
 ### Attribute-Based Access Control (ABAC)
-**When**: Complex authorization with contextual rules (user department, resource owner, time of day).
+**When**: Contextual policy rules (department, clearance level, IP/device posture, business hours).
 ```
 Rule: user.department == resource.department AND user.clearance >= resource.classification
 ```
-- More flexible than RBAC but harder to audit and reason about
-- Consider a policy engine (Open Policy Agent, Cedar) for complex rules
+- Evaluate via a dedicated policy engine (**Open Policy Agent / OPA** or **Cedar**) for testability and auditability.
 
-### Row-Level Security
-**When**: Multi-tenant applications where users should only see their own data.
-- Implement at the database level (PostgreSQL RLS policies) as a backstop
-- Also enforce in the application layer — defense in depth
-- Every query should include a tenant/owner filter, enforced by middleware or base repository
+### Relationship-Based Access Control (ReBAC / Zanzibar)
+**When**: Fine-grained sharing, nested folders/orgs/teams, Google-Docs-style permissions, or delegated AI-agent access where "who can access what" depends on graph relationships (`user -> member -> team -> editor -> document`).
+- Implement with a Zanzibar-inspired authorization engine (**OpenFGA** or **SpiceDB**) instead of writing brittle ad-hoc recursive SQL join checks.
+
+### Row-Level Security (RLS)
+**When**: Multi-tenant applications where users should only see their tenant's data.
+- Enforce PostgreSQL RLS policies at the database level as a backstop AND enforce tenant/owner checks in application code (defense in depth).
+- For RAG/AI systems, enforce tenant and document ACL filtering **at vector retrieval time** (metadata pre-filtering), never in the LLM prompt.
 
 ### Authorization Architecture
 ```
-[API Gateway] → Authentication (verify token)
+[API Gateway] → Authentication (verify OAuth 2.1 / JWT / Passkey session)
      │
      v
-[Service] → Authorization middleware (check permissions for this endpoint)
+[Service] → Authorization check (RBAC / OPA / Cedar / OpenFGA / SpiceDB)
      │
      v
-[Data Layer] → Row-level security (filter by tenant/owner)
+[Data / Vector Layer] → Row-level security & retrieval-time tenant ACLs
 ```
 
 ---
 
-## 4. API Security
+## 4. API & Browser Security
 
-### Input Validation
-- Validate ALL input at the trust boundary (where external data enters your system)
-- Use schema validation (JSON Schema, Zod, Pydantic) — not manual checks
-- Validate type, format, length, range, and allowed values
-- Reject unexpected fields (don't silently ignore them)
-- Sanitize output to prevent XSS (escape HTML in responses)
+### Input Validation & SSRF Defense
+- Validate ALL input at every trust boundary using strict runtime schemas (JSON Schema, Zod, Pydantic) — reject unexpected fields.
+- **SSRF (CWE-918, merged into OWASP A01:2025):** Any server-side outbound HTTP request triggered by user input (webhooks, link previews, PDF generators, MCP servers) must allowlist schemes/hosts, validate resolved IPs against loopback/RFC1918/cloud-metadata ranges (`169.254.169.254`, `metadata.google.internal`), and re-validate redirects.
 
-### Rate Limiting
-- Apply rate limiting at the API gateway level
-- Use token bucket or sliding window algorithms
-- Different limits for different endpoints (login attempts: strict; read endpoints: lenient)
-- Return 429 Too Many Requests with Retry-After header
-- Consider per-user AND per-IP limits
+### Browser Security Headers
+Enforce on all web responses:
+- `Content-Security-Policy`: restrictive `default-src 'self'`, nonce/`'strict-dynamic'` for scripts, `object-src 'none'`, `base-uri 'none'`, and **`frame-ancestors 'none'`** (supersedes legacy `X-Frame-Options`).
+- `Cross-Origin-Opener-Policy: same-origin` (**COOP**) and `Cross-Origin-Resource-Policy: same-origin` (**CORP**) for cross-origin isolation against XS-Leaks/Spectre.
+- `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload` (**HSTS**), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`.
 
-### CORS
-- Never use `Access-Control-Allow-Origin: *` in production
-- Allowlist specific origins
-- Restrict allowed methods and headers
+### Rate Limiting & CORS
+- Apply rate limiting at the API gateway / edge layer (per-user, per-IP, and per-tenant token/spend budgets for AI endpoints); return `429 Too Many Requests` with `Retry-After`.
+- Never use `Access-Control-Allow-Origin: *` with credentials or blindly reflect the `Origin` header; allowlist exact origins.
 
 ### API Authentication
-- Public APIs: API keys (for identification) + OAuth 2.0 (for authorization)
-- Service-to-service: mTLS or signed tokens (JWT with service identity)
-- Never pass secrets in URL query parameters (they appear in logs)
-- Use HTTPS everywhere — no exceptions
+- Public APIs: OAuth 2.1 tokens or scoped API keys (never pass secrets in URL query parameters).
+- Outbound/inbound webhooks: verify HMAC signatures in constant time with replay-window checks (Standard Webhooks).
+- HTTPS everywhere — no exceptions.
 
 ---
 
-## 5. Data Protection
+## 5. Data Protection, TLS 1.3 & Post-Quantum Readiness
 
-### Encryption in Transit
-- TLS 1.2+ everywhere. No exceptions. No "internal network so it's fine."
-- Use mTLS for service-to-service communication in production
-- Terminate TLS at the load balancer or API gateway, then re-encrypt to backend services
-- HSTS headers for web applications
+### Encryption in Transit & Post-Quantum Cryptography (PQC)
+- **TLS 1.3 everywhere** (disable TLS 1.0/1.1; allow TLS 1.2 strong suites only where legacy clients require it). No "internal network so plaintext is fine."
+- **PQC hybrid key exchange:** Enable hybrid post-quantum TLS key exchange (e.g., **`X25519MLKEM768`** based on **NIST FIPS 203 ML-KEM**) at edge/load balancers (supported by modern browsers, Cloudflare, AWS/GCP load balancers, OpenSSL 3.5+) to defend long-lived confidential data against **Harvest-Now-Decrypt-Later (HNDL)** attacks.
+- Plan cryptographic agility for **NIST FIPS 204 (ML-DSA)** digital signatures for long-lived code-signing and PKI hierarchies.
+- Use mTLS for service-to-service traffic in production.
 
 ### Encryption at Rest
-- Encrypt sensitive data at the database level (column-level encryption for PII, full-disk for everything else)
-- Use cloud KMS (AWS KMS, GCP KMS, Azure Key Vault) for key management
-- Rotate encryption keys on a schedule (annually minimum)
-- Never store encryption keys alongside encrypted data
+- Encrypt sensitive data at rest (envelope encryption / column-level encryption for PII & secrets, full-disk encryption everywhere else).
+- Use cloud KMS (AWS KMS, GCP KMS, Azure Key Vault) or OpenBao/Vault Transit for key management with automated annual rotation.
+- Never store encryption keys alongside encrypted data.
 
-### Data Classification
-Classify all data and apply controls accordingly:
-- **Public**: No restrictions (marketing content, public APIs)
-- **Internal**: Access limited to authenticated users (user-generated content)
-- **Confidential**: Access limited to authorized users (PII, financial data)
-- **Restricted**: Strictest controls (passwords, payment cards, health records)
-
-### PII Handling
-- Minimize collection — don't collect what you don't need
-- Implement data retention policies — delete what you no longer need
-- Log access to PII (audit trail)
-- Support data export and deletion (GDPR, CCPA compliance)
-- Pseudonymize or anonymize PII in non-production environments
+### Data Classification & PII Handling
+Classify all data (**Public**, **Internal**, **Confidential**, **Restricted**):
+- Minimize collection, enforce retention/deletion policies, audit access to PII, support GDPR/CCPA export & erasure, and anonymize data in non-production environments.
 
 ---
 
-## 6. Zero Trust Service Mesh
+## 6. Zero Trust & Sidecarless Service Mesh
 
-In a zero-trust architecture, no service trusts any other service by default, even within the same network. Every request must be authenticated and authorized.
+In a zero-trust architecture, network location confers zero trust. Every workload identity and request is cryptographically authenticated and authorized.
 
-### Implementation Pattern
+### Modern Implementation Pattern (Sidecarless + SPIFFE/SPIRE)
+Traditional per-pod sidecar proxies add heavy CPU/memory overhead and lifecycle complexity. Modern zero-trust meshes favor **sidecarless architectures** paired with **SPIFFE / SPIRE** workload identity:
+
 ```
-[Service A] → mTLS → [Service Mesh Sidecar] → mTLS → [Service Mesh Sidecar] → [Service B]
-                         │                                    │
-                         └── Policy: A can call B endpoint X  ┘
-                             with methods GET, POST
-                             during business hours
+[Workload A (SPIFFE ID: spiffe://prod/ns/orders/sa/api)]
+        │  mTLS (L4 node proxy / eBPF kernel datapath)
+        v
+[Istio Ambient Mesh (ztunnel + waypoint) OR Cilium eBPF Mesh]
+        │  L4/L7 Authorization Policy + Audit Log
+        v
+[Workload B (SPIFFE ID: spiffe://prod/ns/billing/sa/worker)]
 ```
 
 ### Key Components
-- **Service Identity**: Each service has a cryptographic identity (certificate)
-- **Mutual TLS (mTLS)**: Both sides of every connection verify identity
-- **Policy Engine**: Defines which services can communicate and how
-- **Audit Logging**: All service-to-service calls are logged
+- **Cryptographic Workload Identity (SPIFFE / SPIRE):** Short-lived X.509 SVIDs or JWT-SVIDs attested automatically per workload (replacing static service API keys).
+- **Sidecarless mTLS & Policy:** **Istio Ambient Mesh** (node-level `ztunnel` + optional L7 waypoints) or **Cilium eBPF** (kernel-level identity enforcement + WireGuard/IPsec/mTLS) for lower overhead than per-pod sidecars.
+- **Policy-as-Code & Audit Logging:** Declarative allowlists defining which SPIFFE identities can invoke which endpoints/methods, with every decision logged.
 
-### Practical Implementation
-- **Stage 1**: Start with API keys or JWTs for service-to-service auth
-- **Stage 2**: Introduce mTLS with a service mesh (Istio, Linkerd) or Consul Connect
-- **Stage 3**: Full zero-trust with policy-as-code, continuous verification, and automated certificate rotation
+### Practical Progression
+- **Stage 1**: Short-lived signed tokens (OIDC/JWT) or mTLS between services.
+- **Stage 2**: Sidecarless mesh (**Istio Ambient** or **Cilium**) + **SPIFFE/SPIRE** workload identities.
+- **Stage 3**: Full continuous zero-trust with L7 policy-as-code, automated SVID rotation, and security chaos testing.
 
 ---
 
-## 7. Secrets Management
+## 7. Secrets Management & Workload Identity
 
 ### Rules
-1. **Never commit secrets to version control.** Not even in "private" repos. Not even "temporarily."
-2. **Never hardcode secrets in application code.** Not even in configuration files.
-3. **Use a secrets manager.** HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager, or Azure Key Vault.
-4. **Rotate secrets on a schedule.** Automate rotation where possible.
-5. **Audit secret access.** Know who accessed what secret and when.
-6. **Use different secrets per environment.** Development, staging, and production should never share secrets.
+1. **Prefer keyless identity first:** Use **OIDC Workload Identity Federation** (GitHub Actions OIDC, AWS IRSA / Pod Identity, GCP Workload Identity, SPIFFE) instead of static long-lived secrets whenever possible.
+2. **Never commit secrets to version control** or bake them into container image layers.
+3. **Use a secrets manager:** **OpenBao** (Linux Foundation open-source Vault fork), HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager, or Azure Key Vault.
+4. **Rotate secrets automatically** on a schedule and isolate secrets strictly per environment.
+5. **Audit secret access** and maintain a < 15-minute emergency revocation/rotation runbook.
 
 ### Pattern for Applications
 ```
 Application starts
-  → Reads secret reference from environment variable (e.g., SECRET_ARN)
-  → Fetches actual secret from secrets manager at runtime
-  → Caches in memory (not on disk) with TTL
-  → Refreshes before expiration
+  → Authenticates via workload identity (OIDC / IAM role / SPIFFE)
+  → Fetches secret from secrets manager at runtime
+  → Keeps in memory (never on disk) with short TTL refresh
 ```
-
-### Emergency Procedures
-- Leaked secret? Rotate immediately, then investigate.
-- Compromised service? Revoke its credentials, rotate all secrets it had access to.
-- Always have a documented procedure for secret rotation that can be executed in under 15 minutes.
 
 ---
 
-## 8. Security Checklist by Stage
+## 8. Security & Supply Chain Checklist by Stage
+
+**Supply chain security starts at Stage 0 — NOT at 10M users.** Compromised dependencies and unpinned CI pipelines affect startups and enterprises equally.
 
 ### Stage 0: MVP
-- [ ] HTTPS everywhere (Let's Encrypt makes this free)
-- [ ] Managed auth provider (don't build your own)
-- [ ] Input validation on all user input
-- [ ] Parameterized queries (prevent SQL injection)
-- [ ] Secrets in environment variables (not code)
-- [ ] Dependencies scanned for known vulnerabilities
-- [ ] CORS configured (not wildcard)
-- [ ] Rate limiting on authentication endpoints
+- [ ] TLS 1.3 / HTTPS everywhere (HSTS enabled)
+- [ ] Managed auth provider (OAuth 2.1 + PKCE, Passkeys/WebAuthn support)
+- [ ] Strict schema input validation & parameterized queries (SQLi/SSRF protection)
+- [ ] Secrets externalized (never in code); pre-commit & CI secret scanning (`gitleaks` / `trufflehog`)
+- [ ] **Supply chain baseline:** Committed lockfiles (`package-lock.json`, `uv.lock`, `Cargo.lock`), frozen CI installs, automated dependency scanning (`osv-scanner` / `trivy` / `npm audit`), and verification against slopsquatting/typosquatting
+- [ ] **CI/CD baseline:** GitHub Actions pinned to full commit SHAs, `persist-credentials: false`, least-privilege `GITHUB_TOKEN`, OIDC cloud auth (no static CI keys)
+- [ ] Strict CORS allowlist and rate limiting on auth & expensive endpoints
 
 ### Stage 1: Product-Market Fit
 - [ ] Everything in Stage 0, plus:
-- [ ] MFA for admin accounts
-- [ ] Row-level security for multi-tenant data
-- [ ] Structured audit logging for security events
-- [ ] Automated dependency vulnerability scanning in CI
-- [ ] Security headers (HSTS, CSP, X-Frame-Options)
-- [ ] Backup encryption and access controls
-- [ ] Incident response plan documented
+- [ ] Phishing-resistant MFA (Passkeys/WebAuthn) required for admin accounts
+- [ ] Row-level security (and retrieval-time ACLs for RAG/AI) for multi-tenant data
+- [ ] Structured security audit logging (auth, authz denials, privilege changes) without logging PII/secrets
+- [ ] Modern browser security headers (`CSP` with `frame-ancestors 'none'`, `HSTS`, `COOP`, `CORP`, `X-Content-Type-Options`)
+- [ ] **Supply chain hardening:** Automated **SBOM** generation (CycloneDX/SPDX), SAST (`semgrep`/`CodeQL`), container image scanning (`trivy`), and signed build provenance (**SLSA** / **Sigstore `cosign`**)
+- [ ] Encrypted backups, tested restore procedure, and documented incident response plan
 
 ### Stage 2: Growth
 - [ ] Everything in Stage 1, plus:
-- [ ] Service-to-service authentication (mTLS or signed tokens)
-- [ ] API gateway with centralized auth and rate limiting
-- [ ] Penetration testing (annual minimum)
-- [ ] Secret rotation automation
-- [ ] Data classification and handling procedures
-- [ ] Security monitoring and alerting (SIEM or equivalent)
-- [ ] Compliance framework alignment (SOC 2, GDPR, etc.)
+- [ ] Service-to-service mTLS + cryptographic workload identity (SPIFFE/SPIRE or sidecarless mesh)
+- [ ] Centralized policy engine (OPA/Cedar or OpenFGA/SpiceDB ReBAC)
+- [ ] API Gateway (and AI Gateway for LLM workloads) with centralized auth, quotas, and spend caps
+- [ ] Annual penetration testing, automated secret rotation, and SIEM/security alerting
+- [ ] Compliance alignment (SOC 2, ISO 27001, GDPR/CCPA) and PQC hybrid TLS enabled at edge
 
 ### Stage 3: Mass Scale
 - [ ] Everything in Stage 2, plus:
-- [ ] Zero-trust service mesh
-- [ ] Automated threat detection and response
-- [ ] Bug bounty program
-- [ ] Regular red team exercises
-- [ ] Supply chain security (SBOM, signed builds)
-- [ ] Chaos engineering for security scenarios
+- [ ] Full zero-trust sidecarless service mesh with L7 policy-as-code
+- [ ] Automated threat detection/response, bug bounty program, and regular red team exercises
+- [ ] Full SLSA Level 3 hermetic signed builds and continuous artifact verification at admission
+- [ ] Security chaos engineering (simulated credential compromise, policy bypass drills)
 
 ---
 
-## 9. Threat Modeling Lightweight Process
+## 9. Threat Modeling (STRIDE + AI/Agentic)
 
-For every new feature or significant architecture change, spend 30 minutes on lightweight threat modeling using STRIDE:
+For every new feature or significant architecture change, spend 30 minutes on lightweight threat modeling.
 
 ### STRIDE Categories
-- **S**poofing: Can an attacker pretend to be someone/something they're not?
-- **T**ampering: Can an attacker modify data in transit or at rest?
-- **R**epudiation: Can a user deny they performed an action? (Do we have audit logs?)
-- **I**nformation Disclosure: Can an attacker access data they shouldn't?
-- **D**enial of Service: Can an attacker make the system unavailable?
-- **E**levation of Privilege: Can a user gain more access than they should?
+- **S**poofing: Can an attacker impersonate a user, service, or agent identity?
+- **T**ampering: Can an attacker modify data, tool schemas, memory, or artifacts in transit or at rest?
+- **R**epudiation: Can a user or agent deny performing an action? (Are tool calls and authz events audited?)
+- **I**nformation Disclosure: Can an attacker exfiltrate PII, secrets, or cross-tenant RAG documents?
+- **D**enial of Service: Can an attacker exhaust compute, DB connections, or LLM token budgets (**Denial-of-Wallet**)?
+- **E**levation of Privilege: Can a user or hijacked agent invoke privileged tools/endpoints or bypass tenancy?
+
+### Additional Threat Modeling for AI & Agentic Systems (OWASP LLM & Agentic 2026)
+Whenever a feature includes LLMs, RAG, agents, or MCP tools, explicitly evaluate:
+1. **Indirect Prompt Injection & Goal Hijack (LLM01 / ASI01):** What untrusted external content (web pages, emails, PDFs, DB fields, tool outputs) enters the model context, and what deterministic guardrails sit *outside* the LLM?
+2. **Tool Misuse & MCP Poisoning (ASI02 / ASI04):** Are MCP servers pinned/verified against tool-description poisoning and rug pulls? Are tool inputs strictly schema-validated on the server?
+3. **Confused-Deputy & Excessive Agency (LLM06 / ASI03):** Does the agent act with a narrowly scoped, user-delegated token, and do destructive/financial/external side effects require explicit human approval?
+4. **RAG Cross-Tenant Leakage & Memory Poisoning (LLM08 / ASI06):** Are document ACLs enforced in the retrieval query itself, and is untrusted data prevented from poisoning persistent agent memory?
+5. **Untrusted Output & Code Execution (LLM05 / ASI05):** Is LLM output treated as untrusted before rendering/querying, and is any agent-generated code executed strictly inside an ephemeral sandbox (gVisor/Firecracker/WASM)?
 
 ### Process
-1. Draw the data flow diagram (even a rough sketch)
-2. Identify trust boundaries (where data crosses from trusted to untrusted, or between different trust levels)
-3. For each trust boundary crossing, ask all 6 STRIDE questions
-4. For each identified threat, decide: mitigate, accept (with documentation), or transfer (insurance, SLA)
-5. Document the results in the design doc or as a dedicated threat model document
-
-This doesn't replace a full threat model for high-risk systems, but it catches the most common architectural security gaps in 30 minutes.
+1. Draw the data flow diagram (including LLM/RAG/MCP/tool boundaries)
+2. Identify every trust boundary crossing
+3. Walk STRIDE (+ AI/Agentic checklist where applicable) across each crossing
+4. Decide for each threat: **mitigate**, **accept** (documented with owner), or **transfer**
+5. Record findings in the design doc or linked ADR

@@ -91,6 +91,7 @@ Extension registration:
 - Include all relevant data in the event payload (avoid forcing subscribers to call back)
 - Handle subscriber failures gracefully (one failed subscriber shouldn't block others)
 - Document all available events as your extension API
+- For outbound customer webhooks, follow **Standard Webhooks** (`webhook-id`, `webhook-timestamp`, `webhook-signature` HMAC headers, constant-time verification, replay-window checks, and exponential-backoff retries with idempotent delivery)
 
 ### Decorator Pattern (Enhanced Behavior)
 Wrap an existing component to add behavior without modifying it.
@@ -149,11 +150,22 @@ Plugins:
 
 2. **Core never depends on plugins.** The system must function without any plugins loaded.
 
-3. **Plugins are isolated.** A failing plugin must not crash the core system. Wrap plugin execution in try/catch with graceful degradation.
+3. **Plugins are isolated.** A failing plugin must not crash the core system. Wrap plugin execution in try/catch with graceful degradation — and for untrusted third-party plugins, enforce memory/CPU/network sandboxing.
 
 4. **Plugins are self-describing.** Each plugin declares its name, version, required extension points, and configuration schema.
 
 5. **Plugin lifecycle is managed by the core.** The core controls when plugins are loaded, initialized, and destroyed.
+
+### Sandboxed Polyglot Plugins: WASM / WASI (Extism)
+When running third-party or customer-authored plugins in-process, avoid raw `eval()` or unsandboxed dynamic shared libraries. Compile plugins to **WebAssembly (WASM / WASI)** and host them via a framework such as **Extism**:
+- **Language-agnostic:** Plugin authors can write in Rust, Go, TypeScript, Python, or C while the host runs in any supported language.
+- **Capability-based isolation:** Plugins have linear memory isolation and zero filesystem/network access unless explicitly granted by host functions, plus deterministic fuel/CPU and memory ceilings.
+- **Near-native latency:** Sub-millisecond cold start without container overhead.
+
+### AI & Agent Extensibility: Model Context Protocol (MCP)
+When exposing your application's capabilities to AI agents or connecting to external AI tools, expose an **MCP (Model Context Protocol)** server rather than inventing ad-hoc agent glue:
+- Expose typed **Tools** (actions with strict JSON Schema inputs), **Resources** (read-only context), and **Prompts** over Streamable HTTP (or stdio locally).
+- Enforce **OAuth 2.1** scoped authorization per caller/tenant, separate read tools from destructive write tools (requiring human approval for mutations), and pin/verify tool definitions against tampering.
 
 ### Plugin Discovery Patterns
 
@@ -199,7 +211,7 @@ Once published, an API version is a promise. Clients depend on it. Breaking chan
 
 ### Versioning Approaches
 
-**URL Path Versioning** (Recommended for external APIs):
+**URL Path Versioning** (Recommended for external REST APIs):
 ```
 /api/v1/users
 /api/v2/users
@@ -233,9 +245,19 @@ Accept: application/vnd.myapp.v2+json
 - Tightening validation (rejecting previously valid input)
 - Changing response structure
 
+### Non-REST & Contract-First API Evolution
+- **OpenAPI 3.1 (REST):** Treat the OpenAPI 3.1 spec (full JSON Schema 2020-12 compatibility) as the contract; enforce style/breaking rules with **Spectral**, mock/validate with **Prism**, and fuzz-test with **Schemathesis**.
+- **GraphQL:** Prefer continuous additive evolution over URL versions — add new fields, mark old fields `@deprecated(reason: "Use newField")`, track per-field usage telemetry, and remove only after zero active callers.
+- **gRPC / Protobuf:** Enforce wire and source compatibility in CI with **Buf** (`buf breaking`); never reuse field tag numbers, always mark removed fields/numbers `reserved`, and version packages (`myapp.orders.v1` → `v2`) for breaking changes.
+
 ### Deprecation Process
 1. Announce deprecation (documentation, API response headers, email)
-2. Add `Sunset` header with date: `Sunset: Sat, 01 Mar 2026 00:00:00 GMT`
+2. Return both **RFC 9745 (`Deprecation`)** and **RFC 8594 (`Sunset`)** headers (with valid RFC 9110 HTTP-date) plus a migration `Link`:
+   ```http
+   Deprecation: @1803859200
+   Sunset: Wed, 01 Sep 2027 00:00:00 GMT
+   Link: <https://api.example.com/docs/v2-migration>; rel="deprecation"
+   ```
 3. Monitor usage of deprecated version
 4. Provide migration guide
 5. Give minimum 6 months notice for external APIs
@@ -257,10 +279,13 @@ Accept: application/vnd.myapp.v2+json
 ### Feature Flags
 Feature flags allow enabling/disabling features without deployment. They're essential for progressive rollout, A/B testing, and instant rollback.
 
+**Standard Abstraction — OpenFeature**:
+Use the CNCF **OpenFeature** SDK in application code so your flag evaluation interface stays vendor-neutral and you can swap providers (in-house DB, LaunchDarkly, Unleash, Flagsmith, Cloudflare Flagship) without touching business logic.
+
 **Implementation Tiers**:
 - **Simple**: Boolean flags in config file (good for Stage 0–1)
-- **Intermediate**: Database-backed flags with admin UI (good for Stage 1–2)
-- **Advanced**: Third-party service (LaunchDarkly, Unleash, Flagsmith) with targeting rules, analytics, and gradual rollout (Stage 2+)
+- **Intermediate**: Database-backed flags with admin UI behind an OpenFeature provider (good for Stage 1–2)
+- **Advanced**: Managed or self-hosted platform (LaunchDarkly, Unleash, Flagsmith) with targeting rules, analytics, and gradual rollout via OpenFeature (Stage 2+)
 
 **Lifecycle Management**:
 - Every feature flag has an owner and an expiration date

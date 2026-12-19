@@ -9,6 +9,9 @@
 6. Cell-Based Architecture
 7. Hexagonal / Clean Architecture
 8. Service Extraction Criteria
+9. AI-Native & Agentic System Architecture
+10. Transactional Outbox, CDC & Durable Execution
+11. Edge / Embedded SQLite & Local-First Architecture
 
 ---
 
@@ -248,3 +251,75 @@ Before extracting a module into a separate service, answer YES to at least 3 of 
 7. Remove the module code from the monolith
 
 Never do a "big bang" extraction. Always incremental.
+
+---
+
+## 9. AI-Native & Agentic System Architecture
+
+**What**: Production systems that integrate LLMs, retrieval-augmented generation (RAG), and tool-calling agents alongside deterministic application services.
+
+**When to Use**: When building copilots, document/knowledge search, automated workflows, or autonomous multi-step agents.
+
+**Reference Topology**:
+```
+[Client (SSE / WebSocket streaming)]
+        │
+        v
+[App / Orchestrator] ──► [AI Gateway] ──► [Primary / Fallback Models]
+        │                     ├── Prompt & semantic caching
+        │                     ├── Rate limits & token/spend budgets
+        │                     └── OTel GenAI tracing & audit logs
+        ├──► [Hybrid Retrieval (BM25 + pgvector / Qdrant / Turbopuffer)]
+        │       └── Retrieval-time tenant/document ACL pre-filtering
+        ├──► [MCP Tool Boundary (scoped OAuth 2.1, read vs write gates)]
+        └──► [Isolated Sandbox (gVisor/Firecracker/WASM for code exec)]
+```
+
+**Core Design Principles**:
+- **AI Gateway as a seam:** Route all LLM calls through a single gateway abstraction for provider fallbacks, prompt/semantic caching (50–90% cost & latency reduction on repeated prefixes), per-tenant spend caps, and unified telemetry.
+- **Hybrid RAG with retrieval-time ACLs:** Combine lexical (BM25/FTS) + dense vector search (`pgvector` in PostgreSQL first, graduating to **Qdrant** or **Turbopuffer** at dedicated scale). Enforce tenant and document ACLs inside the retrieval query — never via prompt instructions.
+- **Streaming-first UX:** Stream partial outputs and tool progress over **SSE** or **WebSockets** to keep perceived latency low during multi-second reasoning or tool calls.
+- **Evals as CI:** Treat prompt, retrieval, and trajectory evaluation suites like integration tests — gate prompt/model upgrades on automated accuracy, latency, cost, and safety regressions.
+- **Bounded agency & MCP trust boundaries:** Treat LLM output and external MCP tool responses as untrusted input; isolate code execution in ephemeral sandboxes and require human-in-the-loop approval for destructive or financial actions.
+
+---
+
+## 10. Transactional Outbox, CDC & Durable Execution
+
+### Transactional Outbox + CDC
+**Problem**: Writing to your database and publishing to a message broker (Kafka/SQS/NATS) are two separate systems — if the process crashes between them, events are lost or phantom events are published ("dual-write problem").
+
+**Pattern**:
+1. Write domain state AND an `outbox_events` row in the **same local ACID database transaction**.
+2. A relay worker or **Change Data Capture (CDC)** pipeline (e.g., **Debezium** reading PostgreSQL WAL) streams committed outbox rows to the message broker.
+3. Consumers deduplicate using the event's unique `idempotency_key` (at-least-once delivery + idempotent processing = effectively-once).
+
+### Durable Execution
+**What**: Execution engines (**Temporal**, **Restate**, **Cloudflare Workflows / Durable Objects**) that persist every step's result in a durable journal so multi-step workflows survive process crashes, deploys, network outages, and days-long waits without losing state.
+
+**When to Use**: Multi-step payment/onboarding sagas, long-running agentic loops, human-in-the-loop approval workflows, and webhook/API orchestrations that would otherwise become fragile webs of cron jobs, queues, and hand-rolled state tables.
+
+**Tradeoffs**:
+- (+) Eliminates boilerplate retry queues, state machines, and zombie-job recovery
+- (+) Built-in step replay, observability, timeouts, and deterministic recovery
+- (-) Workflow code must obey determinism rules (side effects isolated inside activities/steps)
+- (-) Adds an orchestration runtime (mitigated via managed Temporal Cloud, Restate, or Cloudflare Workflows)
+
+---
+
+## 11. Edge / Embedded SQLite & Local-First Architecture
+
+**What**: Moving read/write state close to the user via replicated embedded SQLite or local-first sync engines rather than routing every query to a single centralized region.
+
+**When to Use**: Globally latency-sensitive apps, per-tenant isolated SaaS (database-per-tenant), offline-capable collaborative tools, or edge-rendered web apps.
+
+**Key Technologies**:
+- **Turso (libSQL):** Edge-replicated SQLite with embedded replicas inside application containers for sub-millisecond reads and per-tenant database isolation.
+- **Cloudflare D1 & Durable Objects:** Serverless SQLite at the edge paired with strongly consistent per-entity actors (`Durable Objects`) for collaborative/stateful workloads.
+- **Litestream:** Continuous WAL streaming from single-node SQLite directly to S3/R2 object storage for simple, low-cost point-in-time recovery.
+- **Local-First Sync Engines:** Client-side embedded DB (IndexedDB/OPFS SQLite) with background sync and CRDT/server-reconciled conflict resolution for instant UI responsiveness and offline support.
+
+**Tradeoffs**:
+- (+) Sub-10ms reads, effortless tenant isolation, drastically lower operational footprint for small-to-medium tenants
+- (-) Cross-tenant analytics require an aggregation pipeline (e.g., streaming to ClickHouse / Apache Iceberg)
+- (-) Single-writer concurrency model per SQLite file (great per-tenant, poor for one giant high-write global table)

@@ -1,234 +1,215 @@
 # Chrome Built-in AI (Gemini Nano) — Complete Reference
 
 ## Table of Contents
-1. [Setup & Requirements](#1-setup--requirements)
-2. [Availability & Graceful Degradation](#2-availability--graceful-degradation)
-3. [Prompt API (LanguageModel)](#3-prompt-api-languagemodel)
+1. [API Maturity & Requirements](#1-api-maturity--requirements)
+2. [Availability, User Activation & Download Progress](#2-availability-user-activation--download-progress)
+3. [Prompt API (`LanguageModel`)](#3-prompt-api-languagemodel)
 4. [Summarizer API](#4-summarizer-api)
-5. [Writer API](#5-writer-api)
-6. [Rewriter API](#6-rewriter-api)
-7. [Translator & Language Detector APIs](#7-translator--language-detector-apis)
-8. [Proofreader API](#8-proofreader-api)
-9. [Using in Chrome Extensions](#9-using-in-chrome-extensions)
-10. [Hybrid Cloud + Local Strategy](#10-hybrid-cloud--local-strategy)
-11. [Token Management](#11-token-management)
-12. [Privacy & Security Considerations](#12-privacy--security-considerations)
-13. [Debugging & Diagnostics](#13-debugging--diagnostics)
+5. [Writer & Rewriter APIs](#5-writer--rewriter-apis)
+6. [Translator & Language Detector APIs](#6-translator--language-detector-apis)
+7. [Proofreader API](#7-proofreader-api)
+8. [Using in Chrome Extensions](#8-using-in-chrome-extensions)
+9. [Hybrid Local + Backend Proxy Strategy](#9-hybrid-local--backend-proxy-strategy)
+10. [Token Quota Management](#10-token-quota-management)
+11. [Privacy, Security & Diagnostics](#11-privacy-security--diagnostics)
 
 ---
 
-## 1. Setup & Requirements
+## 1. API Maturity & Requirements
 
-### Hardware & Software Requirements
+### API Status by Chrome Version
+
+| API | Status | Notes |
+|-----|--------|-------|
+| `Summarizer` | ✅ Stable (Chrome 138+) | Desktop Chrome |
+| `LanguageDetector` | ✅ Stable (Chrome 138+) | Lightweight expert model |
+| `Translator` | ✅ Stable (Chrome 138+) | Requires `{ sourceLanguage, targetLanguage }` |
+| `LanguageModel` (Prompt API) | ✅ Stable (Chrome 148+ web pages & Extensions) | Text, JSON Schema `responseConstraint`, multimodal (`image`, `audio`) |
+| `Writer` | 🧪 Origin Trial | Register origin trial token or enable flag |
+| `Rewriter` | 🧪 Origin Trial | Register origin trial token or enable flag |
+| `Proofreader` | 🧪 Origin Trial | Grammar & spelling corrections |
+
+### Hardware & OS Requirements (Gemini Nano)
 
 | Requirement | Minimum |
 |-------------|---------|
-| OS | Windows 10/11, macOS 13+ (Ventura+), Linux, ChromeOS (Chromebook Plus) |
-| Chrome Version | 138+ (Dev/Canary for early access, stable rollout ongoing) |
-| Free Storage | 22GB on Chrome profile volume |
-| GPU VRAM | Strictly >4GB VRAM (for GPU path) |
-| RAM (CPU path) | 16GB RAM + 4+ CPU cores |
-| Network | Unmetered for initial model download |
+| OS | Windows 10/11, macOS 13+, Linux, ChromeOS (Chromebook Plus) |
+| Free Storage | 22GB on the Chrome profile volume |
+| GPU Path | >4GB VRAM |
+| CPU Path | 16GB RAM + 4+ CPU cores |
+| Network | Unmetered connection for initial model download |
 
-**Not supported on:** Mobile (Android/iOS), non-Chromebook Plus ChromeOS
+*Not supported on Android/iOS mobile Chrome.*
 
-### Flags for Local Development
+### Local Dev Flags & TypeScript Types
 
-Navigate to `chrome://flags` and enable:
-- `#optimization-guide-on-device-model` → **Enabled BypassPerfRequirement**
-- `#prompt-api-for-gemini-nano` → **Enabled** (or **Enabled multilingual** for multi-language)
-
-For multilingual support (Spanish, Japanese added in Chrome 140+):
-- `#prompt-api-for-gemini-nano` → **Enabled multilingual**
-
-### Verify Model Download
-
-```
-chrome://on-device-internals → Model Status tab
-```
-
-Or in DevTools console:
-```js
-await LanguageModel.availability(); // should return 'available'
-```
-
-### TypeScript Types
+In `chrome://flags`:
+- `#optimization-guide-on-device-model` → **Enabled BypassPerfRequirement** (for local testing on lower-spec GPUs)
+- `#prompt-api-for-gemini-nano-multimodal-input` → **Enabled** (for image/audio testing)
 
 ```bash
-npm install @types/dom-chromium-ai
+npm install -D @types/dom-chromium-ai
 ```
 
 ---
 
-## 2. Availability & Graceful Degradation
+## 2. Availability, User Activation & Download Progress
 
-### Always Check Availability First
+Every Built-in AI API exposes `.availability(options?)` returning:
+`'available' | 'downloadable' | 'downloading' | 'unavailable'`.
+
+> **Important:**
+> 1. When status is `'downloadable'`, calling `.create()` triggers a multi-GB model download and **requires transient user activation** (`navigator.userActivation.isActive`, e.g., inside a button `click` handler).
+> 2. `downloadprogress` events report a **normalized `e.loaded` value in `[0, 1]`** (not bytes) — compute percentage with `Math.round(e.loaded * 100)`, **not** `e.loaded / e.total`.
 
 ```js
-// Availability states
-// 'available'    — model downloaded, ready immediately
-// 'downloadable' — supported, model not yet downloaded
-// 'downloading'  — model currently downloading
-// 'unavailable'  — not supported on this device/browser
-
-async function checkAIAvailability() {
+async function createSessionWithDownloadUI(buttonEl, onProgress) {
   if (!('LanguageModel' in globalThis)) {
-    return { status: 'not_supported', reason: 'API not present' };
+    throw new Error('LanguageModel API not supported in this browser');
   }
-  const status = await LanguageModel.availability();
-  return { status };
-}
-```
 
-### Progressive Enhancement Pattern
+  const options = {
+    expectedInputs: [{ type: 'text', languages: ['en'] }],
+    expectedOutputs: [{ type: 'text', languages: ['en'] }],
+  };
 
-```js
-class AIFeature {
-  async initialize() {
-    // Tier 1: Chrome Built-in AI (free, private, offline)
-    if ('LanguageModel' in globalThis) {
-      const status = await LanguageModel.availability();
-      if (status === 'available') {
-        this.backend = 'gemini-nano';
-        this.session = await LanguageModel.create({ systemPrompt: this.systemPrompt });
-        return;
-      }
-      if (status === 'downloadable') {
-        this.backend = 'gemini-nano-pending';
-        // Optionally trigger download
-        return;
-      }
-    }
-    
-    // Tier 2: Local WASM/WebGPU model (offline, larger)
-    if (await this.checkWebGPUAvailable()) {
-      this.backend = 'transformers-webgpu';
-      // Load Transformers.js model
-      return;
-    }
-    
-    // Tier 3: Cloud API (requires network, may cost money)
-    this.backend = 'cloud-api';
+  const status = await LanguageModel.availability(options);
+  if (status === 'unavailable') {
+    throw new Error('On-device Gemini Nano is unavailable on this hardware');
   }
-  
-  async run(prompt) {
-    switch (this.backend) {
-      case 'gemini-nano':
-        return this.session.prompt(prompt);
-      case 'transformers-webgpu':
-        return this.localModel(prompt);
-      case 'cloud-api':
-        return this.callCloudAPI(prompt);
-      default:
-        throw new Error('AI unavailable');
-    }
+
+  if (status === 'downloadable' && !navigator.userActivation.isActive) {
+    throw new Error('Trigger model download from a user gesture (e.g., button click)');
   }
-}
-```
 
-### Triggering Model Download with Progress
-
-```js
-async function downloadModelWithProgress(onProgress) {
-  const session = await LanguageModel.create({
-    monitor(monitor) {
-      monitor.addEventListener('downloadprogress', (event) => {
-        const pct = Math.round((event.loaded / event.total) * 100);
-        onProgress(pct, event.loaded, event.total);
+  return LanguageModel.create({
+    ...options,
+    initialPrompts: [
+      { role: 'system', content: 'You are a concise, accurate assistant.' }
+    ],
+    monitor(m) {
+      m.addEventListener('downloadprogress', (e) => {
+        // e.loaded is normalized to 0..1
+        const pct = Math.round(e.loaded * 100);
+        onProgress?.(pct);
       });
-    }
+    },
   });
-  return session;
 }
-
-// Usage with UI
-const session = await downloadModelWithProgress((pct) => {
-  progressBar.style.width = `${pct}%`;
-  statusText.textContent = `Downloading AI model: ${pct}%`;
-});
 ```
 
 ---
 
-## 3. Prompt API (LanguageModel)
+## 3. Prompt API (`LanguageModel`)
 
-### Session Creation Options
+### Session Creation (`initialPrompts`, NOT `systemPrompt`)
+
+> **Breaking API change:** The legacy `systemPrompt` option was removed. Pass system instructions as the first entry in `initialPrompts` with `role: 'system'`.
 
 ```js
+const params = await LanguageModel.params(); // { defaultTemperature, maxTemperature, defaultTopK, maxTopK }
+
 const session = await LanguageModel.create({
-  // System prompt — sets context/persona
-  systemPrompt: 'You are a coding assistant. Respond only with code.',
-  
-  // Initial conversation history
   initialPrompts: [
-    { role: 'user', content: 'Remember: always use TypeScript' },
-    { role: 'assistant', content: 'Understood, I will use TypeScript.' }
+    { role: 'system', content: 'You are a TypeScript assistant. Reply with clean code only.' },
+    { role: 'user', content: 'Prefer strict types and zero external dependencies.' },
+    { role: 'assistant', content: 'Understood.' },
   ],
-  
-  // Sampling parameters
-  temperature: 0.7,      // 0=deterministic, 1=creative (default: model-defined)
-  topK: 40,              // top-K sampling
-  
-  // Download progress callback
-  monitor(m) {
-    m.addEventListener('downloadprogress', e => console.log(e.loaded / e.total));
-  }
+  temperature: Math.min(0.4, params.maxTemperature),
+  topK: Math.min(20, params.maxTopK),
 });
 ```
 
-### Prompt Methods
+### Text Prompting, Streaming & Cancellation
 
 ```js
-// Full response (waits for completion)
-const response = await session.prompt('Explain closures in JavaScript');
+// Non-streaming
+const answer = await session.prompt('Write a type-safe debounce function.');
 
-// Streaming response (real-time token output)
-const stream = session.promptStreaming('Write a haiku about bugs');
-let result = '';
-for await (const chunk of stream) {
-  result += chunk;
-  updateUI(result);
-}
-
-// Multimodal (image + text) — Prompt API only
-const imageResponse = await session.prompt([
-  { role: 'user', content: [
-    { type: 'text', text: 'What is in this image?' },
-    { type: 'image', image: imageBlob }  // Blob, ImageData, or ImageBitmap
-  ]}
-]);
-
-// With AbortSignal (cancel long requests)
+// Streaming with AbortController
 const controller = new AbortController();
-cancelButton.onclick = () => controller.abort();
+cancelBtn.addEventListener('click', () => controller.abort(), { once: true });
 
-const stream = session.promptStreaming('Generate a long story', {
-  signal: controller.signal
-});
 try {
-  for await (const chunk of stream) { updateUI(chunk); }
-} catch (e) {
-  if (e.name === 'AbortError') console.log('Request cancelled');
+  const stream = session.promptStreaming('Explain event loops briefly.', {
+    signal: controller.signal,
+  });
+  outputEl.textContent = '';
+  for await (const chunk of stream) {
+    outputEl.textContent += chunk;
+  }
+} catch (err) {
+  if (err.name !== 'AbortError') throw err;
 }
 ```
 
-### Session Management
+### Structured Output (`responseConstraint` with JSON Schema)
+
+Force deterministic JSON conforming to a JSON Schema:
 
 ```js
-// Clone session (preserve conversation history, fork context)
-const clonedSession = await session.clone();
+const schema = {
+  type: 'object',
+  properties: {
+    sentiment: { type: 'string', enum: ['positive', 'neutral', 'negative'] },
+    confidence: { type: 'number', minimum: 0, maximum: 1 },
+    keyPhrases: { type: 'array', items: { type: 'string' }, maxItems: 5 },
+  },
+  required: ['sentiment', 'confidence', 'keyPhrases'],
+  additionalProperties: false,
+};
 
-// Multi-turn conversation
-const chat = await LanguageModel.create({ systemPrompt: 'You are helpful.' });
-const r1 = await chat.prompt('My name is Alice');
-const r2 = await chat.prompt('What is my name?');  // remembers context
+const rawJson = await session.prompt(
+  'Classify this customer review: "Fast delivery, battery lasts all week."',
+  { responseConstraint: schema }
+);
+const parsed = JSON.parse(rawJson);
+```
 
-// ALWAYS destroy sessions when done (frees GPU/RAM)
+### Multimodal Prompts (`expectedInputs` + `{ type, value }`)
+
+Declare multimodal input types in `expectedInputs` at session creation, and pass content items as `{ type, value }`:
+
+```js
+const availability = await LanguageModel.availability({
+  expectedInputs: [{ type: 'image' }, { type: 'text' }],
+});
+
+if (availability !== 'unavailable') {
+  const mmSession = await LanguageModel.create({
+    expectedInputs: [{ type: 'image' }, { type: 'text' }],
+    initialPrompts: [{ role: 'system', content: 'Describe images accurately and concisely.' }],
+  });
+
+  try {
+    const imageBlob = await fetch(imageUrl).then((r) => r.blob());
+    const result = await mmSession.prompt([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', value: 'What objects appear in this image?' },
+          { type: 'image', value: imageBlob }, // Blob, ImageBitmap, HTMLImageElement, HTMLCanvasElement, or VideoFrame
+        ],
+      },
+    ]);
+    console.log(result);
+  } finally {
+    mmSession.destroy();
+  }
+}
+```
+
+*(Audio works identically using `expectedInputs: [{ type: 'audio' }]` and `{ type: 'audio', value: audioBlob }`.)*
+
+### Session Cloning & Cleanup
+
+```js
+// Clone preserves initialPrompts + conversation history without mutating the base session
+const forked = await session.clone();
 try {
-  const result = await session.prompt(userInput);
-  return result;
+  return await forked.prompt(userQuery);
 } finally {
-  session.destroy();
+  forked.destroy(); // Always destroy to release GPU/RAM
 }
 ```
 
@@ -236,490 +217,314 @@ try {
 
 ## 4. Summarizer API
 
-```js
-// Availability check (separate from LanguageModel)
-const summarizerStatus = await Summarizer.availability();
-
-const summarizer = await Summarizer.create({
-  type: 'key-points',  // 'tl;dr' | 'key-points' | 'teaser' | 'headline'
-  format: 'markdown',  // 'plain-text' | 'markdown'
-  length: 'medium',    // 'short' | 'medium' | 'long'
-  
-  // Optional context
-  sharedContext: 'This is a technical blog post about WebGPU.',
-});
-
-// Non-streaming
-const summary = await summarizer.summarize(longArticleText, {
-  context: 'Focus on the practical implications for developers.'
-});
-
-// Streaming
-const stream = summarizer.summarizeStreaming(longArticleText);
-for await (const chunk of stream) {
-  summaryEl.textContent += chunk;
-}
-
-summarizer.destroy();
-```
-
-### Type Descriptions
-
-| Type | Output |
-|------|--------|
-| `tl;dr` | Short paragraph summarizing the whole text |
-| `key-points` | Bulleted list of main points |
-| `teaser` | Engaging excerpt to draw readers in |
-| `headline` | Single-line headline |
-
----
-
-## 5. Writer API
+> **Valid `type` values:** `'tldr'` (no semicolon!), `'key-points'`, `'teaser'`, `'headline'`.
 
 ```js
-const writerStatus = await Writer.availability();
+const status = await Summarizer.availability();
+if (status !== 'unavailable') {
+  const summarizer = await Summarizer.create({
+    type: 'tldr',          // 'tldr' | 'key-points' | 'teaser' | 'headline'
+    format: 'markdown',    // 'plain-text' | 'markdown'
+    length: 'short',       // 'short' | 'medium' | 'long'
+    sharedContext: 'Technical documentation for web developers.',
+    monitor(m) {
+      m.addEventListener('downloadprogress', (e) => {
+        console.log(`Summarizer download: ${Math.round(e.loaded * 100)}%`);
+      });
+    },
+  });
 
-const writer = await Writer.create({
-  tone: 'professional',  // 'formal' | 'neutral' | 'professional' | 'casual'
-  format: 'markdown',    // 'plain-text' | 'markdown'
-  length: 'medium',      // 'short' | 'medium' | 'long'
-  
-  sharedContext: 'Writing for a technical audience. Use precise language.'
-});
-
-// Write from scratch
-const article = await writer.write(
-  'Write an introduction to WebGPU compute shaders',
-  { context: 'Audience: web developers familiar with JavaScript' }
-);
-
-// Streaming write
-const stream = writer.writeStreaming(
-  'Write a product announcement for our new WebGPU library',
-  { context: 'Product name: GpuFast. Target: game developers.' }
-);
-for await (const chunk of stream) { outputEl.textContent += chunk; }
-
-writer.destroy();
-```
-
----
-
-## 6. Rewriter API
-
-```js
-const rewriter = await Rewriter.create({
-  tone: 'casual',         // 'as-is' | 'more-formal' | 'more-casual' | 'casual' | 'formal'
-  format: 'plain-text',
-  length: 'shorter',      // 'as-is' | 'shorter' | 'longer'
-  
-  sharedContext: 'Converting formal technical docs to user-friendly content.'
-});
-
-const rewritten = await rewriter.rewrite(formalText, {
-  context: 'This is for a beginner audience'
-});
-
-// Use case: A/B test different tones
-const tones = ['formal', 'casual', 'professional'];
-const variants = await Promise.all(
-  tones.map(tone => Rewriter.create({ tone }).then(r => r.rewrite(text)))
-);
-
-rewriter.destroy();
-```
-
----
-
-## 7. Translator & Language Detector APIs
-
-### Language Detector
-
-```js
-const detector = await LanguageDetector.create();
-
-const results = await detector.detect('Hola, ¿cómo estás?');
-// results: [{ detectedLanguage: 'es', confidence: 0.97 }, ...]
-
-// Most likely language
-const [best] = results;
-console.log(best.detectedLanguage, best.confidence);
-
-// Available languages: ISO 639-1 codes (e.g., 'en', 'es', 'ja', 'fr', 'de', ...)
-```
-
-### Translator
-
-```js
-// Check if translation pair is available
-const translatorStatus = await Translator.availability({
-  sourceLanguage: 'en',
-  targetLanguage: 'es'
-});
-// 'available' | 'downloadable' | 'downloading' | 'unavailable'
-
-const translator = await Translator.create({
-  sourceLanguage: 'en',
-  targetLanguage: 'ja'
-});
-
-const translated = await translator.translate('Hello, world!');
-// Returns: 'こんにちは、世界！'
-
-// Batch translation
-const texts = ['Hello', 'How are you?', 'Goodbye'];
-const translations = await Promise.all(texts.map(t => translator.translate(t)));
-
-translator.destroy();
-```
-
-**Note:** Translator and Language Detector use lightweight expert models, not Gemini Nano.
-They work on Chrome desktop only (not mobile).
-
----
-
-## 8. Proofreader API
-
-```js
-const proofreaderStatus = await Proofreader.availability();
-
-const proofreader = await Proofreader.create({
-  // No options currently required
-});
-
-const corrections = await proofreader.proofread(
-  'Their are many mistake in this sentance that need fixing.'
-);
-// Returns corrected text with explanations
-
-const stream = proofreader.proofreadStreaming(longDocument);
-for await (const chunk of stream) { outputEl.textContent += chunk; }
-
-proofreader.destroy();
-```
-
----
-
-## 9. Using in Chrome Extensions
-
-### Manifest Configuration
-
-```json
-{
-  "manifest_version": 3,
-  "permissions": [],
-  "host_permissions": [],
-  
-  // For origin trial (if API not yet in stable):
-  "trial_tokens": ["YOUR_ORIGIN_TRIAL_TOKEN"]
-}
-```
-
-### In Service Worker
-
-```js
-// background.js
-// LanguageModel API is available in extension service workers
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg.action === 'summarize') {
-    summarizePage(msg.content).then(sendResponse);
-    return true; // async response
-  }
-});
-
-async function summarizePage(content) {
-  const status = await Summarizer.availability();
-  if (status === 'unavailable') return null;
-  
-  const summarizer = await Summarizer.create({ type: 'key-points', length: 'short' });
   try {
-    return await summarizer.summarize(content);
+    const summary = await summarizer.summarize(articleText, {
+      context: 'Focus on breaking API changes.',
+    });
+    // Or streaming:
+    // for await (const chunk of summarizer.summarizeStreaming(articleText)) { ... }
+    console.log(summary);
   } finally {
     summarizer.destroy();
   }
 }
 ```
 
-### In Content Script
+| `type` | Output Style |
+|--------|--------------|
+| `'tldr'` | Short overview paragraph |
+| `'key-points'` | Bulleted list of core takeaways |
+| `'teaser'` | Engaging hook/excerpt |
+| `'headline'` | Single-line title |
+
+---
+
+## 5. Writer & Rewriter APIs
+
+*(Origin Trial — verify availability and register trial tokens if deploying publicly.)*
+
+### Writer API
+> **Valid `tone` values:** `'formal' | 'neutral' | 'casual'` (NOT `'professional'`).
 
 ```js
-// content.js
-async function extractAndSummarize() {
-  const pageText = document.body.innerText.slice(0, 10000); // token budget
-  
-  // Send to background (which has LanguageModel access)
-  const summary = await chrome.runtime.sendMessage({
-    action: 'summarize',
-    content: pageText
+if ('Writer' in globalThis && (await Writer.availability()) !== 'unavailable') {
+  const writer = await Writer.create({
+    tone: 'formal',        // 'formal' | 'neutral' | 'casual'
+    format: 'markdown',    // 'plain-text' | 'markdown'
+    length: 'medium',      // 'short' | 'medium' | 'long'
+    sharedContext: 'B2B developer release notes.',
   });
-  
-  if (summary) showSummaryUI(summary);
+
+  try {
+    const draft = await writer.write('Announce WebGPU compute support in v2.0', {
+      context: 'Keep it concise and factual.',
+    });
+    console.log(draft);
+  } finally {
+    writer.destroy();
+  }
 }
 ```
 
-### In Popup / Options Page
+### Rewriter API
+> **Valid `tone` values:** `'more-formal' | 'as-is' | 'more-casual'` (NOT `'formal'` or `'casual'`).  
+> **Valid `length` values:** `'shorter' | 'as-is' | 'longer'`.
 
 ```js
-// popup.js — full access to all Built-in AI APIs
-document.addEventListener('DOMContentLoaded', async () => {
-  const status = await LanguageModel.availability();
-  
-  if (status !== 'available') {
-    document.getElementById('ai-status').textContent = 
-      status === 'unavailable' ? 'AI not available on this device' : 'AI model downloading...';
-    return;
-  }
-  
-  const session = await LanguageModel.create({
-    systemPrompt: 'Analyze web page content and provide insights.'
+if ('Rewriter' in globalThis && (await Rewriter.availability()) !== 'unavailable') {
+  const rewriter = await Rewriter.create({
+    tone: 'more-casual',   // 'more-formal' | 'as-is' | 'more-casual'
+    format: 'plain-text',  // 'as-is' | 'plain-text' | 'markdown'
+    length: 'shorter',     // 'shorter' | 'as-is' | 'longer'
+    sharedContext: 'Converting dense legal copy into clear user-facing help text.',
   });
-  
-  sendBtn.addEventListener('click', async () => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const [{ result: pageContent }] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => document.body.innerText.slice(0, 8000)
+
+  try {
+    const rewritten = await rewriter.rewrite(formalText, {
+      context: 'Preserve all dates and dollar figures.',
     });
-    
-    const stream = session.promptStreaming(`Analyze: ${pageContent}`);
-    outputEl.textContent = '';
-    for await (const chunk of stream) { outputEl.textContent += chunk; }
-  });
-});
+    console.log(rewritten);
+  } finally {
+    rewritten.destroy();
+  }
+}
 ```
 
 ---
 
-## 10. Hybrid Cloud + Local Strategy
+## 6. Translator & Language Detector APIs
 
-### Decision Logic
+Both use compact on-device expert models (not Gemini Nano) and are stable in Chrome 138+ desktop.
+
+```js
+// 1. Detect language
+const detector = await LanguageDetector.create();
+try {
+  const detections = await detector.detect('Hola, ¿cómo estás?');
+  const { detectedLanguage, confidence } = detections[0]; // e.g. 'es', 0.98
+  console.log(detectedLanguage, confidence);
+} finally {
+  detector.destroy();
+}
+
+// 2. Translate — ALWAYS pass { sourceLanguage, targetLanguage } to availability() AND create()
+const pair = { sourceLanguage: 'en', targetLanguage: 'ja' };
+const pairStatus = await Translator.availability(pair);
+
+if (pairStatus !== 'unavailable') {
+  const translator = await Translator.create({
+    ...pair,
+    monitor(m) {
+      m.addEventListener('downloadprogress', (e) => {
+        console.log(`Language pack: ${Math.round(e.loaded * 100)}%`);
+      });
+    },
+  });
+  try {
+    const translated = await translator.translate('Hello, world!');
+    console.log(translated);
+  } finally {
+    translator.destroy();
+  }
+}
+```
+
+---
+
+## 7. Proofreader API
+
+*(Origin Trial)* Returns `{ correctedInput, corrections }` where each correction includes character offsets (`startIndex`, `endIndex`), `correction`, and optional `type`/`explanation`:
+
+```js
+if ('Proofreader' in globalThis) {
+  const status = await Proofreader.availability({ expectedInputLanguages: ['en'] });
+  if (status !== 'unavailable') {
+    const proofreader = await Proofreader.create({
+      expectedInputLanguages: ['en'],
+    });
+    try {
+      const result = await proofreader.proofread(
+        'Their are many mistake in this sentance.'
+      );
+      console.log('Corrected:', result.correctedInput);
+      for (const c of result.corrections) {
+        console.log(`[${c.startIndex}..${c.endIndex}] -> "${c.correction}" (${c.type ?? 'edit'})`);
+      }
+    } finally {
+      proofreader.destroy();
+    }
+  }
+}
+```
+
+---
+
+## 8. Using in Chrome Extensions
+
+Chrome 148+ supports `LanguageModel`, `Summarizer`, `Translator`, and `LanguageDetector` directly in extension popups, side panels, offscreen documents, and service workers without needing origin trial tokens (add `"trial_tokens"` in `manifest.json` only for origin-trial APIs like `Writer`/`Rewriter`/`Proofreader`).
+
+```js
+// background.js
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.action === 'summarize' && sender.id === chrome.runtime.id) {
+    summarizeText(msg.content)
+      .then((summary) => sendResponse({ ok: true, summary }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+});
+
+async function summarizeText(content) {
+  if (!('Summarizer' in globalThis)) return null;
+  if ((await Summarizer.availability()) === 'unavailable') return null;
+
+  const summarizer = await Summarizer.create({ type: 'key-points', length: 'short' });
+  try {
+    return await summarizer.summarize(content.slice(0, 12000));
+  } finally {
+    summarizer.destroy();
+  }
+}
+```
+
+---
+
+## 9. Hybrid Local + Backend Proxy Strategy
+
+> **Security Rule:** NEVER embed cloud LLM API keys (Anthropic, OpenAI, Gemini) in browser JavaScript or Chrome extensions — anyone can extract them from DevTools or the extension bundle. Always route cloud fallback requests through your own authenticated backend proxy (e.g., `/api/ai/complete`).
 
 ```js
 class SmartAI {
-  constructor({ cloudApiKey, systemPrompt }) {
-    this.cloudApiKey = cloudApiKey;
+  constructor({ proxyEndpoint = '/api/ai/complete', systemPrompt = 'You are helpful.' } = {}) {
+    this.proxyEndpoint = proxyEndpoint;
     this.systemPrompt = systemPrompt;
     this.localSession = null;
   }
-  
+
   async init() {
     if ('LanguageModel' in globalThis) {
       const status = await LanguageModel.availability();
       if (status === 'available') {
         this.localSession = await LanguageModel.create({
-          systemPrompt: this.systemPrompt
+          initialPrompts: [{ role: 'system', content: this.systemPrompt }],
         });
       }
     }
   }
-  
-  async complete(prompt, options = {}) {
-    const {
-      requiresAccuracy = false,   // use cloud for accuracy-critical tasks
-      maxTokens = 500,
-      preferLocal = true,
-    } = options;
-    
-    // Estimate complexity
-    const tokenCount = this.localSession 
-      ? await this.localSession.countPromptTokens(prompt)
-      : Infinity;
-    
-    const useLocal = this.localSession && 
-                     preferLocal && 
-                     !requiresAccuracy && 
-                     tokenCount < this.localSession.tokensLeft;
-    
-    if (useLocal) {
-      return { text: await this.localSession.prompt(prompt), source: 'local' };
+
+  async complete(prompt, { requiresAccuracy = false, maxTokens = 512, preferLocal = true } = {}) {
+    let fitsLocally = false;
+    if (this.localSession && preferLocal && !requiresAccuracy) {
+      const promptUsage = await this.localSession.measureInputUsage(prompt);
+      const remaining = this.localSession.inputQuota - this.localSession.inputUsage;
+      fitsLocally = promptUsage < remaining;
     }
-    
-    return { text: await this.callCloud(prompt, maxTokens), source: 'cloud' };
-  }
-  
-  async callCloud(prompt, maxTokens) {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
+
+    if (fitsLocally) {
+      return { text: await this.localSession.prompt(prompt), source: 'local-gemini-nano' };
+    }
+
+    // Fallback to your own server-side API route (holds provider API keys safely on the server)
+    const resp = await fetch(this.proxyEndpoint, {
       method: 'POST',
-      headers: {
-        'x-api-key': this.cloudApiKey,
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json'
-      },
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
       body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
-        max_tokens: maxTokens,
         system: this.systemPrompt,
-        messages: [{ role: 'user', content: prompt }]
-      })
+        prompt,
+        maxTokens,
+      }),
     });
-    const data = await response.json();
-    return data.content[0].text;
+    if (!resp.ok) throw new Error(`Backend AI proxy error: ${resp.status}`);
+    const data = await resp.json();
+    return { text: data.text, source: 'cloud-proxy' };
   }
-  
+
   destroy() {
     this.localSession?.destroy();
+    this.localSession = null;
   }
 }
 ```
 
-### Cost-Aware Routing
+---
+
+## 10. Token Quota Management
+
+> **Updated API names:** Use `session.inputQuota`, `session.inputUsage`, and `await session.measureInputUsage(prompt)` (replacing removed `maxTokens`, `tokensSoFar`, `tokensLeft`, and `countPromptTokens`).
 
 ```js
-// Use local for cheap/frequent tasks, cloud for complex/rare tasks
-const ai = new SmartAI({ cloudApiKey: 'sk-...' });
-
-// ✅ Use local: simple classification, extraction, short summaries
-await ai.complete('Is this spam: "Buy cheap meds"?', { preferLocal: true });
-
-// ☁️ Use cloud: complex reasoning, precise factual queries, long-form
-await ai.complete('Explain quantum entanglement with mathematical formalism', { 
-  requiresAccuracy: true 
+const session = await LanguageModel.create({
+  initialPrompts: [{ role: 'system', content: 'You are a concise assistant.' }],
 });
+
+const remaining = session.inputQuota - session.inputUsage;
+const needed = await session.measureInputUsage(userPrompt);
+
+console.log(`Quota: ${session.inputQuota} | Used: ${session.inputUsage} | Prompt: ${needed}`);
+
+if (needed > remaining) {
+  // Summarize or recreate session with compacted context
+  const summarizer = await Summarizer.create({ type: 'tldr', length: 'short' });
+  const compacted = await summarizer.summarize(userPrompt);
+  summarizer.destroy();
+  const reply = await session.prompt(compacted);
+  console.log(reply);
+}
 ```
 
 ---
 
-## 11. Token Management
+## 11. Privacy, Security & Diagnostics
 
-### Context Window
-
-Gemini Nano has a limited context window (~6000 tokens in practice). Always check:
-
-```js
-const session = await LanguageModel.create({ systemPrompt: 'You are helpful.' });
-console.log('Max tokens:', session.maxTokens);       // Total context window
-console.log('Tokens used:', session.tokensSoFar);    // Used so far
-console.log('Tokens left:', session.tokensLeft);     // Remaining budget
-
-// Count before sending
-const cost = await session.countPromptTokens(myPrompt);
-if (cost > session.tokensLeft) {
-  // Truncate, summarize, or start new session
-  const summarized = await summarizePrevious(session);
-  session.destroy();
-  const newSession = await LanguageModel.create({ 
-    systemPrompt: `Context: ${summarized}. Now answer questions.` 
-  });
-}
-```
-
-### Chunked Generation for Large Documents
+- **On-device execution**: Prompts and responses stay local on the user's device.
+- **Prompt injection hygiene**: When summarizing or analyzing arbitrary web page text, wrap untrusted text in explicit `<page_content>...</page_content>` delimiters and instruct the system prompt to treat it strictly as data.
+- **Diagnostics pages**: `chrome://on-device-internals`, `chrome://components`, `chrome://flags`.
 
 ```js
-async function processLargeDocument(doc, question) {
-  const CHUNK_SIZE = 3000;  // characters
-  const chunks = [];
-  for (let i = 0; i < doc.length; i += CHUNK_SIZE) {
-    chunks.push(doc.slice(i, i + CHUNK_SIZE));
+// Safe DevTools diagnostic check across all Built-in AI APIs
+async function checkAllBuiltInAI() {
+  const checks = [
+    ['LanguageModel', () => LanguageModel.availability()],
+    ['Summarizer', () => Summarizer.availability()],
+    ['LanguageDetector', () => LanguageDetector.availability()],
+    // Translator requires an explicit language pair!
+    ['Translator (en->es)', () => Translator.availability({ sourceLanguage: 'en', targetLanguage: 'es' })],
+    ['Writer', () => Writer.availability()],
+    ['Rewriter', () => Rewriter.availability()],
+    ['Proofreader', () => Proofreader.availability({ expectedInputLanguages: ['en'] })],
+  ];
+
+  const rows = [];
+  for (const [name, fn] of checks) {
+    const globalKey = name.split(' ')[0];
+    if (!(globalKey in globalThis)) {
+      rows.push({ api: name, status: 'not-exposed' });
+      continue;
+    }
+    try {
+      rows.push({ api: name, status: await fn() });
+    } catch (e) {
+      rows.push({ api: name, status: `error: ${e.message}` });
+    }
   }
-  
-  // Map-reduce: summarize each chunk, then synthesize
-  const session = await LanguageModel.create({ systemPrompt: 'Summarize key points.' });
-  const chunkSummaries = [];
-  
-  for (const chunk of chunks) {
-    const summary = await session.prompt(`Summarize: ${chunk}`);
-    chunkSummaries.push(summary);
-  }
-  session.destroy();
-  
-  // Final synthesis
-  const synth = await LanguageModel.create({ systemPrompt: 'Answer questions from summaries.' });
-  const answer = await synth.prompt(
-    `Based on: ${chunkSummaries.join('\n---\n')}\n\nQuestion: ${question}`
-  );
-  synth.destroy();
-  
-  return answer;
+  console.table(rows);
 }
 ```
-
----
-
-## 12. Privacy & Security Considerations
-
-### Data Locality
-
-- **All Built-in AI inference happens on-device** — no data sent to Google servers during generation
-- The model is downloaded once via Chrome's component updater infrastructure
-- Suitable for processing PII, confidential business data, personal documents
-
-### What Google Collects
-
-- Model download metrics (not your prompts)
-- Usage statistics (API call frequency, not content)
-- Review Google's Generative AI Prohibited Uses Policy before deployment
-
-### Security in Extensions
-
-```js
-// Sanitize user input before sending to AI
-function sanitizeForAI(input) {
-  // Truncate to reasonable length
-  const truncated = input.slice(0, 8000);
-  
-  // Remove potential prompt injection
-  const sanitized = truncated
-    .replace(/ignore previous instructions/gi, '[removed]')
-    .replace(/system:/gi, '[removed]');
-  
-  return sanitized;
-}
-
-// Don't expose session.prompt directly to untrusted content
-chrome.runtime.onMessage.addListener((msg, sender) => {
-  // Verify sender is from your extension's content scripts
-  if (!sender.tab) return; // reject non-tab messages
-  
-  const sanitized = sanitizeForAI(msg.content);
-  // proceed with sanitized input
-});
-```
-
-### When NOT to Use Built-in AI
-
-- Accuracy-critical tasks (factual queries, legal/medical advice)
-- Tasks requiring knowledge after model training cutoff
-- Languages other than English/Spanish/Japanese (Chrome 140+)
-- Mobile users (not supported)
-- Privacy-sensitive analytics that require logging
-
----
-
-## 13. Debugging & Diagnostics
-
-### Chrome Internal Pages
-
-```
-chrome://on-device-internals     — Model download status, version, size
-chrome://flags                   — Enable/disable experimental AI features
-chrome://components              — Force update "Optimization Guide On Device Model"
-```
-
-### DevTools Diagnostics
-
-```js
-// Check all API availability at once
-const apis = ['LanguageModel', 'Summarizer', 'Writer', 'Rewriter', 
-               'Translator', 'LanguageDetector', 'Proofreader'];
-
-const status = Object.fromEntries(
-  await Promise.all(
-    apis
-      .filter(api => api in globalThis)
-      .map(async api => [api, await globalThis[api].availability()])
-  )
-);
-console.table(status);
-```
-
-### Common Issues
-
-| Issue | Cause | Fix |
-|-------|-------|-----|
-| `LanguageModel is not defined` | API not enabled or Chrome too old | Enable flags, update Chrome |
-| `availability()` returns `'unavailable'` | Hardware too old, not enough VRAM | Check GPU, try BypassPerfRequirement flag |
-| Model stuck at `'downloading'` | Slow connection, storage full | Check `chrome://on-device-internals` |
-| Context window exceeded | Prompt too long | Use `countPromptTokens()` before sending |
-| Session `destroy()` not called | Memory leak | Always destroy in `finally` block |
-| Extension can't access API | Origin trial needed | Register for Chrome Origin Trial |

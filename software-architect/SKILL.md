@@ -28,7 +28,7 @@ This skill is organized in layers for progressive disclosure:
 4. **references/scaling.md** — Database scaling, caching strategies, performance optimization, and infrastructure patterns.
 5. **references/extensibility.md** — Framework design for growth: plugin architectures, extension points, API versioning, and composability.
 6. **references/anti-patterns.md** — The 20 most expensive architectural mistakes and how to avoid them.
-7. **templates/** — Ready-to-use templates for ADRs, design docs, and architecture reviews.
+7. **templates/adr-template.md** — Ready-to-use ADR template (Architecture Design Document and Architecture Review templates are included inline below in `SKILL.md`).
 
 **Read the reference file(s) relevant to your task before writing any code or documents.**
 
@@ -142,10 +142,10 @@ The single most important insight from 20 years of building systems: **the right
 
 **Architecture**: Enhanced Modular Monolith + Strategic Services
 - Keep the monolith as the core, but extract truly independent services when there's concrete pressure (not speculation)
-- Introduce a caching layer (Redis) for hot data
+- Introduce a caching layer (Valkey / Redis) for hot data
 - Add read replicas for the database
 - Implement rate limiting and API throttling
-- Add background job processing for async work
+- Add background job processing (or durable execution for multi-step jobs) for async work
 
 **Key Decisions**:
 - Introduce a proper API layer (if not already present) — this becomes your contract with clients
@@ -177,7 +177,7 @@ The single most important insight from 20 years of building systems: **the right
 **Architecture**: Service-Oriented Architecture with Event-Driven Communication
 - Extract services along domain boundaries where scaling needs genuinely differ
 - Introduce an API Gateway for routing, rate limiting, and authentication
-- Use event-driven communication (message queue/event bus) between services for decoupling
+- Use event-driven communication (message queue/event bus + Transactional Outbox / CDC) between services for decoupling, and durable execution (Temporal, Restate, Cloudflare Workflows) for long-running multi-step workflows
 - Implement CQRS for read-heavy domains: separate read models (denormalized, cached) from write models
 - Shard the database for write-heavy workloads
 - Multi-region deployment for latency and disaster recovery
@@ -185,7 +185,7 @@ The single most important insight from 20 years of building systems: **the right
 **Key Decisions**:
 - Define clear service ownership — each service has one team, one repo, one deploy pipeline
 - Implement distributed tracing (OpenTelemetry) — you cannot debug distributed systems without it
-- Adopt infrastructure-as-code (Terraform/Pulumi) — no more manual infrastructure changes
+- Adopt infrastructure-as-code (OpenTofu / Terraform / Pulumi) — no more manual infrastructure changes
 - Implement circuit breakers and bulkheads between services
 - Design for graceful degradation: if the recommendation service is down, show defaults, don't error
 
@@ -240,30 +240,38 @@ Default → Modular monolith with clear boundaries and extraction seams.
 ### "Which Database Should I Choose?"
 ```
 Is your data relational with complex queries and transactions?
-  → PostgreSQL (default choice for most applications)
-Do you need massive write throughput with simple key-value access?
-  → Redis, DynamoDB, or Cassandra
+  → PostgreSQL (default choice for most applications; Neon / Aurora / Aurora DSQL for serverless/distributed)
+Do you need hybrid RAG / vector similarity search?
+  → pgvector in PostgreSQL (start here through millions of vectors) → Qdrant or Turbopuffer at dedicated scale
+Do you need edge/embedded SQLite or local-first per-tenant databases?
+  → Turso (libSQL), Cloudflare D1, or SQLite + Litestream
+Do you need massive write throughput with simple key-value access or caching?
+  → Valkey / Redis, DynamoDB, or Cassandra
 Do you need full-text search?
-  → Elasticsearch or PostgreSQL full-text (simpler)
+  → PostgreSQL full-text (simpler) or OpenSearch / Elasticsearch
+Do you need OLAP analytics, event streams, or lakehouse storage?
+  → ClickHouse, DuckDB (in-process/serverless), or Apache Iceberg on object storage
 Do you need time-series data?
-  → TimescaleDB (PostgreSQL extension) or InfluxDB
+  → TimescaleDB (PostgreSQL extension), ClickHouse, or VictoriaMetrics (metrics)
 Do you need graph relationships?
-  → Neo4j or PostgreSQL with recursive CTEs (simpler)
+  → PostgreSQL with recursive CTEs (simpler) or Neo4j
 Do you need document storage with flexible schemas?
-  → MongoDB or PostgreSQL JSONB (simpler)
-Default → Start with PostgreSQL. It handles 80% of use cases well.
-When in doubt, PostgreSQL + Redis covers most applications through Stage 2.
+  → PostgreSQL JSONB (simpler) or MongoDB
+Default → Start with PostgreSQL. It handles 80%+ of use cases (relational + JSONB + FTS + pgvector).
+When in doubt, PostgreSQL + Valkey/Redis covers most applications through Stage 2.
 ```
 
 ### "How Should I Handle This Cross-Cutting Concern?"
 ```
-Authentication → Centralized identity service/provider (Auth0, Cognito, or self-hosted)
-Authorization → Policy engine close to the service (OPA, Cedar, or custom RBAC)
-Logging → Structured logs → aggregation (ELK, Loki) → alerting
-Monitoring → Metrics (Prometheus/Grafana) + Traces (OpenTelemetry) + Logs
-Configuration → External config service or environment variables (never hardcoded)
-Secrets → Vault, cloud KMS, or secrets manager (never in code, never in env files committed to git)
-Rate Limiting → API Gateway or middleware layer (token bucket or sliding window)
+Authentication → Centralized identity provider (OAuth 2.1 + OIDC + Passkeys/WebAuthn)
+Authorization  → Policy engine (OPA, Cedar) for ABAC or ReBAC/Zanzibar (OpenFGA, SpiceDB) for fine-grained sharing
+Feature Flags  → OpenFeature SDK over LaunchDarkly, Flagsmith, Unleash, or DB-backed flags
+AI / LLM Calls → AI Gateway (model routing, fallbacks, prompt/semantic caching, spend caps, eval telemetry)
+Logging        → Structured JSON logs → Loki, OpenSearch, or ClickHouse → SLO alerting
+Monitoring     → OpenTelemetry (traces/metrics/logs) → Prometheus/VictoriaMetrics + Grafana
+Configuration  → External config service or environment variables (never hardcoded)
+Secrets        → OpenBao / HashiCorp Vault, cloud KMS, or cloud Secrets Manager + OIDC workload identity
+Rate Limiting  → API Gateway or edge layer (token bucket or sliding window, plus token budgets for AI)
 ```
 
 ---
@@ -406,7 +414,7 @@ project-root/
 │   │   ├── middleware/        # HTTP middleware
 │   │   └── database/          # DB connection, migrations
 │   └── main entry point
-├── infrastructure/            # IaC (Terraform, etc.)
+├── infrastructure/            # IaC (OpenTofu, Terraform, Pulumi)
 ├── scripts/                   # Dev tooling, CI scripts
 ├── tests/
 │   ├── integration/
@@ -430,10 +438,10 @@ project-root/
 
 | Task | Reference to Read |
 |---|---|
-| Choosing an architecture pattern | `references/patterns.md` |
-| Designing security controls | `references/security.md` |
-| Planning database or caching strategy | `references/scaling.md` |
-| Designing plugin/extension systems | `references/extensibility.md` |
+| Choosing an architecture pattern (incl. AI-native, Durable Execution, Edge/Local-First) | `references/patterns.md` |
+| Designing security controls (incl. Zero Trust, ReBAC, Supply Chain, AI/Agentic) | `references/security.md` |
+| Planning database, caching, Core Web Vitals, or observability strategy | `references/scaling.md` |
+| Designing plugin/WASM/MCP extension systems or API evolution | `references/extensibility.md` |
 | Reviewing for common mistakes | `references/anti-patterns.md` |
 | Writing an ADR | `templates/adr-template.md` |
 | Creating a design document | Use the template in this file (§ Architecture Document Template) |

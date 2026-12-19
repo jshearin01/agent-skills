@@ -85,9 +85,9 @@ We chose **[Option X]** because [concise rationale linking back to decision driv
 # ADR-003: Use PostgreSQL as Primary Database
 
 **Status**: Accepted
-**Date**: 2025-01-15
+**Date**: 2026-06-15
 **Author**: Architecture Team
-**Review Date**: 2025-07-15
+**Review Date**: 2026-12-15
 
 ## Context
 
@@ -111,13 +111,13 @@ Mature relational database with strong JSON support and full-text search.
 
 **Pros**:
 - ACID transactions, robust relational model
-- Built-in full-text search (sufficient for our scale)
+- Built-in full-text search (sufficient for our scale) and `pgvector` if semantic search is added later
 - JSONB for semi-structured data (flexibility where needed)
 - Team expertise is strongest here
-- Excellent managed options (RDS, Cloud SQL, Supabase)
+- Excellent managed options (RDS, Cloud SQL, Neon, Aurora, Supabase)
 
 **Cons**:
-- Horizontal write scaling requires sharding (complex)
+- Horizontal write scaling requires sharding or distributed SQL (complex)
 - Vertical scaling has limits (but sufficient for our 3-year target)
 
 **Estimated effort**: S (team already knows it)
@@ -131,7 +131,7 @@ Document database with flexible schema.
 - Good for read-heavy workloads with denormalized data
 
 **Cons**:
-- No ACID transactions across collections (added in 4.0 but with caveats)
+- Multi-document ACID transactions carry higher latency and complexity than relational joins for billing/relational domains
 - Denormalization means data duplication and consistency challenges
 - Zero team experience — learning curve would slow initial development
 - Would need separate solution for full-text search at scale
@@ -168,13 +168,14 @@ headroom for our 3-year growth target before sharding would be needed.
 - Strong ecosystem of tools and extensions
 
 ### Negative
-- If we exceed write scaling limits (unlikely within 3 years), sharding
-  PostgreSQL is complex. Would evaluate Citus or Vitess at that point.
+- If we exceed write scaling limits (unlikely within 3 years), horizontal write
+  scaling on PostgreSQL requires additional architecture. We would evaluate
+  **Citus**, **Aurora / Aurora DSQL**, **Neon**, or **CockroachDB** at that point.
 
 ### Risks
 - Risk: Full-text search performance at 500K users with large text corpus
 - Mitigation: Benchmark at 10x expected volume. If insufficient, migrate
-  search to Elasticsearch (additive change, not a rewrite).
+  search to OpenSearch or Elasticsearch (additive change, not a rewrite).
 
 ## Related Decisions
 - ADR-001: Modular monolith architecture

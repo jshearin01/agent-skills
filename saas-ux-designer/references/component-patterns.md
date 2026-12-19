@@ -1,554 +1,311 @@
-# SaaS Component Patterns Reference
+# SaaS & AI-Native Component Patterns Reference
 
-Detailed specs for the most common SaaS UI components. Each component includes all required states, interaction specs, and accessibility requirements. Read this file when implementing specific components or auditing existing ones.
+Detailed specifications for core SaaS and AI-native UI components with complete states, modern CSS platform primitives, and WCAG 2.2 AA accessibility requirements.
 
 ## Table of Contents
-1. [Button System](#button-system)
-2. [Input / Form Elements](#input--form-elements)
-3. [Navigation Sidebar](#navigation-sidebar)
-4. [Data Table](#data-table)
-5. [KPI / Stat Card](#kpi--stat-card)
-6. [Empty States](#empty-states)
-7. [Toast Notifications](#toast-notifications)
-8. [Command Palette](#command-palette)
-9. [Skeleton Loading States](#skeleton-loading-states)
-10. [Status Badges](#status-badges)
+1. [Button System](#1-button-system)
+2. [Input / Form Elements](#2-input--form-elements)
+3. [Navigation Sidebar](#3-navigation-sidebar)
+4. [Data Table](#4-data-table)
+5. [KPI / Stat Card](#5-kpi--stat-card)
+6. [Empty States](#6-empty-states)
+7. [Modals (`<dialog>`), Popovers & Anchor Positioning](#7-modals-dialog-popovers--anchor-positioning)
+8. [Toast Notifications](#8-toast-notifications)
+9. [Command Palette](#9-command-palette)
+10. [Skeleton Loading States](#10-skeleton-loading-states)
+11. [Status Badges](#11-status-badges)
+12. [AI-Native SaaS UX Patterns](#12-ai-native-saas-ux-patterns)
 
 ---
 
-## Button System
+## 1. Button System
 
 ### States Required
-Every button variant must have: default, hover, active (pressed), focus, disabled, loading
+Default, hover, active (pressed), `:focus-visible`, disabled, loading, and `prefers-reduced-motion`.
 
-### Variants
-```
-Primary     — Main action, use once per section max
-Secondary   — Subordinate actions, paired with primary
-Ghost       — Tertiary, contextual actions (table row actions)
-Destructive — Delete, remove, disable (always requires confirmation)
-Link        — Inline navigation, not actions
-Icon-only   — With tooltip on hover (required for accessibility)
-```
+### Variants & Sizes
+- **Primary**: Main action (one per section max)
+- **Secondary**: Subordinate action paired with primary
+- **Ghost**: Tertiary / table-row actions
+- **Destructive**: Delete/revoke (always confirm or offer undo)
+- **Icon-only**: Mandatory `aria-label` + tooltip; minimum `24×24px` (WCAG 2.2 2.5.8 AA), `36–44px` recommended
 
-### Size System
-```
-sm:  height 30px, padding 0 10px, font 13px
-md:  height 36px, padding 0 14px, font 14px  (default)
-lg:  height 42px, padding 0 18px, font 15px
-xl:  height 48px, padding 0 22px, font 16px  (hero CTAs only)
-```
-
-### CSS Interaction Spec
+### CSS Interaction Spec (Forced-Colors Safe & Visible Spinner)
 ```css
-/* Default + Hover + Active */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  min-height: 36px;
+  padding: 0 0.875rem;
+  border-radius: var(--btn-radius);
+  transition:
+    background-color var(--transition-hover),
+    box-shadow var(--transition-hover),
+    transform var(--duration-instant) ease;
+}
+
 .btn-primary {
   background: var(--btn-primary-bg);
-  transition: background var(--transition-hover), 
-              box-shadow var(--transition-hover),
-              transform var(--duration-instant) ease;
+  color: var(--btn-primary-text);
 }
-.btn-primary:hover {
-  background: var(--btn-primary-bg-hover);
-  box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+.btn-primary:hover:not(:disabled):not([data-loading]) {
+  background: var(--btn-primary-hover);
 }
-.btn-primary:active {
+.btn:active:not(:disabled):not([data-loading]) {
   transform: translateY(1px);
-  box-shadow: none;
 }
 
-/* Focus (never remove) */
+/* Focus — preserves a visible focus indicator in Windows forced-colors (High Contrast) mode */
 .btn:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   box-shadow: var(--shadow-focus);
 }
 
-/* Disabled */
 .btn:disabled {
-  opacity: 0.4;
+  opacity: 0.45;
   cursor: not-allowed;
-  pointer-events: none;  /* NOT pointer-events: none if you need tooltip */
 }
 
-/* Loading state — spinner replaces or precedes label */
+/* Loading state — hide ONLY .btn-label so button `color` stays intact for `currentColor` spinner */
 .btn[data-loading] {
-  cursor: default;
-  position: relative;
-  color: transparent;  /* hide text */
+  cursor: progress;
+  pointer-events: none;
 }
-.btn[data-loading]::after {
-  content: '';
+.btn[data-loading] .btn-label {
+  visibility: hidden;
+}
+.btn[data-loading] .btn-spinner {
   position: absolute;
-  width: 14px; height: 14px;
+  width: 14px;
+  height: 14px;
   border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
-  animation: spin 0.6s linear infinite;
+  animation: btn-spin 0.6s linear infinite;
 }
 ```
 
 ### Accessibility Notes
-- Icon-only buttons MUST have `aria-label`
-- Loading state MUST update `aria-label` to include "loading" or use `aria-busy`
-- Disabled buttons SHOULD have `title` or `aria-describedby` explaining why
-- Destructive actions MUST have a confirmation step before execution
+- Icon-only buttons MUST have `aria-label`.
+- Loading state MUST set `aria-busy="true"` and descriptive `aria-label` (or live status).
+- Disabled buttons SHOULD include `title` or `aria-describedby` explaining why they are unavailable.
 
 ---
 
-## Input / Form Elements
+## 2. Input / Form Elements
 
-### Input States
-```
-Default      — border: var(--input-border)
-Hover        — border: var(--color-border-strong)
-Focus        — border: var(--color-border-focus) + focus shadow
-Filled       — same as default
-Error        — border: var(--color-error) + error shadow + error text below
-Disabled     — opacity 0.5, cursor not-allowed, background --bg-muted
-Read-only    — no border, background --bg-subtle
-```
+### Modern Form Validation (`:user-invalid` + Blur Timing)
+- Validate on **blur**, then re-validate live on input once an error is shown.
+- Use CSS **`:user-invalid`** (Baseline supported) so native browser invalid styles appear *only after* the user has interacted with the field — never prematurely on page load.
+- **WCAG 2.2 — 3.3.7 (Redundant Entry) & 3.3.8 (Accessible Authentication)**: Never force users to re-enter previously supplied data in the same flow, and **never disable paste** on password or 2FA fields.
+- **WCAG 2.2 — 2.4.11 (Focus Not Obscured)**: Add `scroll-margin-top: 72px;` on inputs when a sticky header is present so keyboard Tab navigation never hides the focused input behind the header.
 
-### Full Input CSS Pattern
 ```css
 .input {
   width: 100%;
+  min-height: 40px;
   padding: var(--input-padding);
   font-size: var(--input-font-size);
   font-family: var(--font-sans);
   color: var(--input-text);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: var(--input-border-radius);
-  transition: border-color var(--transition-hover), 
-              box-shadow var(--transition-hover);
-  outline: none;
+  border-radius: var(--input-radius);
+  scroll-margin-top: 72px;
+  transition: border-color var(--transition-hover), box-shadow var(--transition-hover);
 }
-
-.input:hover:not(:disabled):not(:focus) {
-  border-color: var(--color-border-strong);
-}
-
-.input:focus {
-  border-color: var(--input-border-focus);
+.input:focus-visible {
+  outline: 2px solid transparent;
+  border-color: var(--color-border-focus);
   box-shadow: var(--shadow-focus);
 }
-
-.input.is-error {
-  border-color: var(--input-border-error);
-  box-shadow: var(--shadow-focus-error);
+.input[aria-invalid="true"],
+.input:user-invalid {
+  border-color: var(--color-error);
+  background: var(--color-error-subtle);
 }
-
 .input:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: not-allowed;
   background: var(--color-bg-muted);
 }
 ```
 
-### Label + Input + Helper Text Stack
-```html
-<div class="field">
-  <label class="field-label" for="email">
-    Email address
-    <span class="field-required" aria-hidden="true">*</span>
-  </label>
-  <input 
-    class="input" 
-    id="email" 
-    type="email" 
-    aria-required="true"
-    aria-describedby="email-helper email-error"
-  />
-  <p class="field-helper" id="email-helper">
-    We'll send confirmation to this address.
-  </p>
-  <p class="field-error" id="email-error" role="alert" hidden>
-    <!-- Error shown here on validation -->
-  </p>
-</div>
-```
-
-```css
-.field { display: flex; flex-direction: column; gap: 6px; }
-.field-label { font-size: 13px; font-weight: 500; color: var(--color-text-secondary); }
-.field-required { color: var(--color-error); margin-left: 2px; }
-.field-helper { font-size: 12px; color: var(--color-text-tertiary); }
-.field-error { font-size: 12px; color: var(--color-error); display: flex; align-items: center; gap: 4px; }
-```
-
-### Validation Timing
-- **Validate on blur** (not on keystroke — too aggressive)
-- **Re-validate on keystroke** only after the first error has appeared (so it clears in real time)
-- **Never validate on submit only** — user must know which field is wrong
-- Error messages must be specific: "Password must be at least 8 characters" not "Invalid password"
-
 ---
 
-## Navigation Sidebar
+## 3. Navigation Sidebar
 
-### Layout Structure
-```
-┌──────────────────────────┐
-│ [Logo]   [CollapseToggle]│
-├──────────────────────────┤
-│ [Search]                 │
-├──────────────────────────┤
-│ PRIMARY SECTION          │
-│ ◆ Dashboard              │ ← active item
-│   Projects               │
-│   Reports                │
-├──────────────────────────┤
-│ SECONDARY SECTION        │
-│   Integrations           │
-│   Team                   │
-│   Billing                │
-├──────────────────────────┤  ← pushes to bottom
-│   Settings               │
-│   Help                   │
-│ ┌────────────────────┐   │
-│ │ User Avatar  Name  │   │
-│ └────────────────────┘   │
-└──────────────────────────┘
+- Max 7 top-level items; group secondary/admin items below a hairline divider.
+- Always mark the active route with **`aria-current="page"`** (for screen readers) alongside the visual left-border accent + subtle fill.
+- Collapsed state (`64px`): icon-only with accessible tooltip on hover AND keyboard focus.
+
+```html
+<nav class="sidebar-nav" aria-label="Primary">
+  <a class="nav-item is-active" href="/dashboard" aria-current="page">
+    <svg class="nav-icon" width="16" height="16" aria-hidden="true">...</svg>
+    <span>Dashboard</span>
+  </a>
+</nav>
 ```
 
-### Active Item Styling
 ```css
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 0.5rem;
+  min-height: 36px;
   padding: var(--nav-item-padding);
   border-radius: var(--nav-item-radius);
   color: var(--color-text-secondary);
-  font-size: 14px;
-  font-weight: 400;
   text-decoration: none;
-  transition: background var(--transition-hover), color var(--transition-hover);
+  transition: background-color var(--transition-hover), color var(--transition-hover);
 }
-
-.nav-item:hover {
-  background: var(--nav-item-hover-bg);
-  color: var(--color-text-primary);
-}
-
+.nav-item:hover { background: var(--nav-item-hover-bg); color: var(--color-text-primary); }
+.nav-item:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: -2px; }
+.nav-item[aria-current="page"],
 .nav-item.is-active {
   background: var(--nav-item-active-bg);
   color: var(--nav-item-active-text);
   font-weight: 500;
-  /* Left border accent — the signature active indicator */
-  box-shadow: inset 2px 0 0 var(--nav-item-active-border);
+  box-shadow: inset 3px 0 0 var(--nav-item-active-border);
 }
 ```
 
-### Collapsed State
-- Width: 64px, show icons only
-- Tooltip on hover with full label (required for accessibility)
-- Section headers collapse to horizontal rules
-- User avatar shows without name
+---
+
+## 4. Data Table
+
+- **Alignment**: Right-align numbers (`tabular-nums`), left-align text, center status badges, right-align row actions.
+- **Keyboard & Touch**: Reveal `.row-actions` on BOTH `:hover` AND `:focus-within` (and always visible on `@media (hover: none)` touch devices).
+- **Sorting**: Use `<th scope="col" aria-sort="ascending|descending|none">` with a `<button>` inside the header cell.
+- **Bulk Selection**: Header checkbox supports `indeterminate` state; show a contextual bulk action bar above the table with count, actions, and "Clear".
+- **Container Queries**: Wrap table cards in `container-type: inline-size` so narrow panels switch to stacked compact rows cleanly.
 
 ---
 
-## Data Table
+## 5. KPI / Stat Card
 
-### Column Alignment Rules
-- **Numbers**: Right-align, use tabular-nums (`font-variant-numeric: tabular-nums`)
-- **Dates**: Right-align or center, relative time preferred
-- **Status badges**: Center-align
-- **Text content**: Left-align
-- **Actions**: Right-align, appears on row hover
+- Display label (sentence case, no all-caps), large `tabular-nums` value (`Intl.NumberFormat`), and trend delta with **both color AND directional icon/text** (never color alone).
+- Wrap grids with `container-type: inline-size` so cards adapt inside dashboards and split drawers alike.
 
-### Row Interaction Pattern
+---
+
+## 6. Empty States
+
+Design all three distinct variants:
+1. **First-run** (`role="status"`): Explains the value + primary Create CTA + optional template link.
+2. **Zero-results** (`role="status"`): Repeats query + clear escape hatches ("Clear search", "Reset filters").
+3. **Error** (`role="alert"`): Plain explanation (never raw stack trace or bare "Something went wrong") + primary "Try again" CTA.
+
+---
+
+## 7. Modals (`<dialog>`), Popovers & Anchor Positioning
+
+### Native `<dialog>` Modal + `@starting-style`
+Prefer native `<dialog>` over custom portal divs — it automatically renders in the browser **top layer** (zero `z-index` wars), handles `Escape` close, traps interaction with `showModal()`, and styles the scrim via `::backdrop`:
+
 ```css
-.table-row {
-  transition: background var(--transition-hover);
-}
-.table-row:hover {
-  background: var(--table-row-hover-bg);
-}
-.table-row:hover .row-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-.row-actions {
+dialog.saas-dialog {
+  width: min(480px, calc(100vw - 2rem));
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-bg-base);
+  box-shadow: var(--shadow-modal);
   opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--transition-hover);
+  transform: scale(0.96);
+  transition:
+    opacity var(--duration-normal) var(--ease-expo-out),
+    transform var(--duration-normal) var(--ease-expo-out),
+    overlay var(--duration-normal) allow-discrete,
+    display var(--duration-normal) allow-discrete;
+}
+dialog.saas-dialog[open] { opacity: 1; transform: scale(1); }
+@starting-style {
+  dialog.saas-dialog[open] { opacity: 0; transform: scale(0.96); }
+}
+dialog.saas-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(2px);
 }
 ```
 
-### Sort Header Pattern
-```html
-<th aria-sort="ascending">
-  <button class="sort-btn">
-    Name <span class="sort-icon" aria-hidden="true">↑</span>
-  </button>
-</th>
-```
+### Popover API & CSS Anchor Positioning
+For dropdown menus, filter popovers, and inline citation previews, use the native **Popover API** (`popover`, `popovertarget`) paired with **CSS Anchor Positioning** (`anchor-name` / `position-anchor` / `position-area`) for automatic light-dismiss and viewport-aware positioning without heavy JS libraries.
 
-### Bulk Selection Pattern
-- Checkbox in header: indeterminate state when partial selection
-- Selected count banner appears above table (not floating)
-- Banner contains: "N rows selected" + bulk action buttons + "Deselect all"
-- Row checkbox appears on hover OR always visible if any row is selected
+### View Transitions API
+For smooth list-to-detail or tab transitions, wrap DOM state updates in `document.startViewTransition(() => updateState())` (progressively enhanced, automatically disabled under `prefers-reduced-motion`).
 
 ---
 
-## KPI / Stat Card
+## 8. Toast Notifications
 
-### Anatomy
-```
-┌──────────────────────────────┐
-│ Label          [Icon/Badge]  │
-│                              │
-│ Value                        │
-│                              │
-│ △ +12.5% vs last period      │
-└──────────────────────────────┘
-```
-
-### Implementation Pattern
-```css
-.stat-card {
-  padding: 20px 24px;
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
-  border-radius: var(--card-border-radius);
-}
-
-.stat-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-text-secondary);
-  text-transform: none;  /* avoid all-caps */
-  letter-spacing: 0;
-  margin-bottom: 8px;
-}
-
-.stat-value {
-  font-size: 32px;
-  font-weight: 700;
-  color: var(--color-text-primary);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.1;
-  margin-bottom: 8px;
-}
-
-.stat-delta {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 500;
-}
-.stat-delta.positive { color: var(--color-success); }
-.stat-delta.negative { color: var(--color-error); }
-.stat-delta.neutral  { color: var(--color-text-tertiary); }
-```
-
-### Critical Notes
-- The trend indicator MUST use both color AND an icon/text (not color alone — colorblind)
-- Never use red/green without also indicating direction with an arrow or text
-- Large numbers should use `Intl.NumberFormat` for locale-aware formatting
-
----
-
-## Empty States
-
-### Three Types (all different)
-
-**1. First-Run Empty State** (no data has ever existed)
-- Encourages action, explains value
-- Has a clear CTA
-- Can use illustration
-- Copy: "Create your first [thing]" + benefit statement
-
-**2. Zero-Result Empty State** (filtered/searched, no matches)
-- Helps user understand why
-- Offers an escape hatch (clear filters, change search)
-- Copy: "No [things] match your search" + "Clear filters" link
-
-**3. Error Empty State** (data should exist but failed to load)
-- Explains what went wrong briefly
-- Offers retry action
-- Copy: "We couldn't load [things]" + "Try again" button
-
-### HTML Structure
-```html
-<div class="empty-state" role="status">
-  <!-- Optional: inline SVG illustration, max 200px wide -->
-  <div class="empty-state-icon" aria-hidden="true"><!-- SVG --></div>
-  
-  <h3 class="empty-state-title">No projects yet</h3>
-  <p class="empty-state-description">
-    Projects keep your work organized in one place.
-  </p>
-  <button class="btn btn-primary">Create your first project</button>
-</div>
-```
+- **Success/Info**: Auto-dismiss after 4–5 seconds (`role="status"`).
+- **Warning/Error**: Manual dismiss only (`role="alert"`), with optional **Retry** or **Undo** button.
+- Max 3 visible at once; never use toasts for blocking/critical errors.
+- **GPU-only exit animation**: Animate ONLY `transform` and `opacity` — never `max-height`, `padding`, or `margin`:
 
 ```css
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 64px 24px;
-  text-align: center;
-  gap: 12px;
-}
-.empty-state-title { font-size: 18px; font-weight: 600; }
-.empty-state-description { font-size: 14px; color: var(--color-text-secondary); max-width: 320px; }
-```
-
----
-
-## Toast Notifications
-
-### Rules
-- **Success/Info**: auto-dismiss after 4-5 seconds
-- **Warning/Error**: require explicit dismiss (don't auto-close)
-- Maximum 3 visible at once (queue additional ones)
-- Position: bottom-right for desktop; bottom-center for mobile
-- NEVER use toast for critical errors — use inline error or a dedicated error page
-
-### State Types
-```
-success  — green accent, checkmark icon
-error    — red accent, × icon  
-warning  — amber accent, ⚠ icon
-info     — blue accent, ℹ icon
-loading  — spinner, no auto-dismiss
-```
-
-### Animation
-```css
-/* Enter: slide up + fade */
 @keyframes toast-enter {
-  from { transform: translateY(100%); opacity: 0; }
-  to   { transform: translateY(0);    opacity: 1; }
+  from { transform: translateY(16px) scale(0.96); opacity: 0; }
+  to   { transform: translateY(0) scale(1);       opacity: 1; }
 }
-/* Exit: slide down + fade */
 @keyframes toast-exit {
-  from { transform: translateY(0);    opacity: 1; }
-  to   { transform: translateY(100%); opacity: 0; }
+  from { transform: translateY(0) scale(1);       opacity: 1; }
+  to   { transform: translateY(8px) scale(0.96);  opacity: 0; }
 }
 ```
 
 ---
 
-## Command Palette
+## 9. Command Palette (`Cmd/Ctrl + K`)
 
-### Triggered by: Cmd/Ctrl + K
-
-### Structure
-```
-┌─────────────────────────────────────────┐
-│ 🔍 Search...                            │
-├─────────────────────────────────────────┤
-│ RECENT                                  │
-│  ↗ Project Alpha                        │
-│  ↗ Q3 Report                            │
-├─────────────────────────────────────────┤
-│ NAVIGATION                              │
-│  □ Dashboard         Ctrl+H             │
-│  □ Projects                             │
-├─────────────────────────────────────────┤
-│ ACTIONS                                 │
-│  ✦ Create project    Ctrl+Shift+P       │
-│  ✦ Invite member                        │
-└─────────────────────────────────────────┘
-```
-
-### Keyboard Navigation
-- Arrow keys: move between items
-- Enter: execute selected item  
-- Escape: close without action
-- Type: filter results in real-time (fuzzy match)
-- Tab: navigate between categories
-
-### Accessibility
-- `role="dialog"` on overlay, `aria-modal="true"`
-- `role="combobox"` on input, `aria-controls` pointing to result list
-- `role="listbox"` on result list, `role="option"` on items
-- Focus trapped inside palette while open
+### Required ARIA & Keyboard Contract
+- Dialog container: `<dialog role="dialog" aria-modal="true" aria-label="Command palette">`
+- Search input: `role="combobox"`, `aria-expanded="true"`, `aria-controls="cmdk-listbox"`, `aria-activedescendant="<active-option-id>"`, `aria-autocomplete="list"`
+- Results list: `role="listbox"` with `role="option"` and `aria-selected="true|false"` items
+- Keyboard: `ArrowDown`/`ArrowUp` moves `aria-activedescendant`, `Enter` executes active option, `Escape` closes and returns focus to the trigger.
 
 ---
 
-## Skeleton Loading States
+## 10. Skeleton Loading States
 
-### Rule: Skeleton should match the shape of the content it replaces exactly.
-
-```css
-.skeleton {
-  background: linear-gradient(
-    90deg,
-    var(--color-bg-muted) 25%,
-    var(--color-bg-subtle) 50%,
-    var(--color-bg-muted) 75%
-  );
-  background-size: 200% 100%;
-  animation: skeleton-shimmer 1.5s ease-in-out infinite;
-  border-radius: var(--radius-sm);
-}
-
-@keyframes skeleton-shimmer {
-  from { background-position: 200% 0; }
-  to   { background-position: -200% 0; }
-}
-
-/* Common skeleton shapes */
-.skeleton-text  { height: 14px; border-radius: 4px; }
-.skeleton-title { height: 24px; border-radius: 4px; }
-.skeleton-avatar { border-radius: 50%; }
-.skeleton-card  { height: 100%; border-radius: var(--card-border-radius); }
-```
-
-### Staggered Loading
-```css
-/* Stagger skeleton items for a more natural feel */
-.skeleton-item:nth-child(1) { animation-delay: 0ms; }
-.skeleton-item:nth-child(2) { animation-delay: 100ms; }
-.skeleton-item:nth-child(3) { animation-delay: 200ms; }
-```
+- Match the exact geometry of the loaded content (avatar circle, title line, table row columns) to prevent Cumulative Layout Shift (CLS).
+- Under `@media (prefers-reduced-motion: reduce)`, stop shimmer animation and render a static muted surface (`var(--color-bg-muted)`).
 
 ---
 
-## Status Badges
+## 11. Status Badges
 
-### Required: Color + Text (never color alone)
+- Always pair **color + dot/icon + label text** (never color alone).
+- Keep badge text to 1–2 words (`Active`, `Pending`, `Failed`, `Draft`, `Archived`).
 
-```
-● Active    (green dot + text)
-● Inactive  (gray dot + text)  
-● Pending   (amber dot + text)
-● Error     (red dot + text)
-● Draft     (gray outline + text)
-● Archived  (gray strikethrough + text)
-```
+---
 
-```css
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: var(--badge-padding);
-  border-radius: var(--badge-border-radius);
-  font-size: var(--badge-font-size);
-  font-weight: var(--badge-font-weight);
-  line-height: 1.4;
-}
+## 12. AI-Native SaaS UX Patterns
 
-.badge-dot {
-  width: 6px; height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
+Modern SaaS interfaces embed agents, copilots, and generative workflows directly into core tasks. Apply these four patterns so AI features feel trustworthy and controllable rather than bolted-on chatboxes:
 
-.badge-success { background: var(--color-success-subtle); color: var(--color-success); }
-.badge-success .badge-dot { background: var(--color-success); }
+### 12.1 Streaming Outputs (Graceful Token Delivery)
+- **Immediate acknowledgment (<150ms)**: Transition from skeleton/thinking indicator directly into streamed tokens (use `aria-live="polite"` on the status indicator, NOT per-token announcements that overwhelm screen readers).
+- **Smart auto-scroll**: Follow the stream ONLY while the user is pinned near the bottom; immediately pause auto-scroll if the user scrolls up to read earlier output, and show a subtle "Jump to latest" button.
+- **Always interruptible**: Provide a visible **Stop generating** button (`Escape` shortcut when focused) that preserves partial output cleanly.
+- **Structured blocks**: Render tables, code diffs, and checklists progressively in typed containers rather than raw flickering Markdown walls.
 
-.badge-error   { background: var(--color-error-subtle);   color: var(--color-error); }
-.badge-warning { background: var(--color-warning-subtle); color: var(--color-warning); }
-.badge-info    { background: var(--color-info-subtle);    color: var(--color-info); }
-.badge-neutral { background: var(--color-bg-muted);       color: var(--color-text-secondary); }
-```
+### 12.2 Inline Citations & Source Provenance
+- Attach compact, keyboard-focusable citation chips (`[1]`, `[2]`) directly to grounded claims.
+- Clicking or focusing a citation opens an anchored **Popover** (`popover`) showing: source document title, exact quoted excerpt, last-updated timestamp, and a direct "Open source" link.
+- Clearly distinguish **grounded facts** (cited) from **model synthesis/estimates** (labeled).
+
+### 12.3 Human-in-the-Loop (HITL) Approval Cards & Diffs
+Whenever an AI agent proposes a state-changing or external action (sending emails, editing billing/records, running migrations, bulk-updating tickets):
+- Render a compact **Action Proposal Card** summarizing: **what** will change, **how many** records/recipients are affected, and an inline/side-by-side **diff** of before vs. after.
+- Offer explicit, unambiguous controls: **Approve & run**, **Edit parameters**, and **Reject** (never auto-execute irreversible actions silently).
+- Record approved/rejected actions in an inspectable activity log.
+
+### 12.4 Undoable AI Mutations
+For low-risk, reversible AI edits (auto-tagging, rewriting a section, reorganizing columns, batch-categorizing rows):
+- Highlight what the AI changed (subtle accent tint or inline diff toggle) so the user sees the delta immediately.
+- Surface a persistent **Undo AI change** action (toast + `Cmd/Ctrl+Z` + revision history snapshot) so recovering from a bad suggestion takes one click with zero lost user work.

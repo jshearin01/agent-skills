@@ -46,15 +46,20 @@ streamline  empower
 ```
 
 ### Era-Specific Tells (useful for dating AI involvement)
-- **2023–mid 2024** (GPT-4 era): delve, tapestry, testament, meticulous, pivotal, landscape, garner
-- **Mid 2024–mid 2025** (GPT-4o era): align with, fostering, highlighting, showcasing, emphasizing
-- **2025–present**: "not just X, but Y" constructions, "at the intersection of", "thoughtful approach"
+- **2023–mid 2024** (GPT-4 era): `delve`, `tapestry`, `testament`, `meticulous`, `pivotal`, `landscape`, `garner`
+- **Mid 2024–mid 2025** (GPT-4o era): `align with`, `fostering`, `highlighting`, `showcasing`, `emphasizing`, `"not just X, but Y"`
+- **2025–2026** (reasoning & assistant-tuned era):
+  - **Em-dash (`—`) saturation**: 2–4 em-dashes per paragraph used as a universal crutch for clauses and dramatic reveals
+  - **Bold-lead-in bullet uniformity**: Every list formatted as `- **Short Label:** 1–2 sentence explanation` with identical cadence
+  - **Staccato 1-sentence fragment cadence**: *"Speed isn't a feature. It's the product."* / *"It's not about tools. It's about clarity."* / *"Simple. Fast. Reliable."*
+  - **Conversational filler hooks**: *"Here's the kicker:"*, *"Short answer:"*, *"Let's break this down:"*, *"The bottom line?"*
+  - **Sycophantic openers**: *"Great question!"*, *"That's a fantastic observation!"*, *"You're absolutely right —"*
 
 ---
 
 ## 2. Slop Phrase Patterns
 
-### The "Not Just X, But Y" Construction
+### The "Not Just X, But Y" & Staccato Contrast Constructions
 Overrepresented 3–4x in AI text vs. human writing. Flags immediately.
 
 Examples to catch:
@@ -62,8 +67,17 @@ Examples to catch:
 - "Not just about speed, but about quality"
 - "Not just features, but experiences"
 - "More than just X — it's Y"
+- **2025–2026 staccato variant**: *"This isn't a dashboard. It's a command center."* / *"We don't just ship code. We ship confidence."*
 
-**Fix**: Pick one. Either X or Y. The construction usually signals the writer couldn't commit.
+**Fix**: Pick one. Either X or Y. The contrast formula signals the writer is dressing up a thin claim.
+
+### Sycophantic Openers & Conversational Filler Hooks (2025–2026 Tell)
+- *"Great question! Let's break this down..."*
+- *"You're absolutely right — and here's the kicker:"*
+- *"Short answer: yes. Long answer: it's complicated."*
+- *"That's a really thoughtful point."*
+
+**Fix**: Cut the throat-clearing and fake enthusiasm. Start directly with the answer or argument.
 
 ### Grandiose Opener Phrases (delete the entire sentence)
 - "In today's fast-paced world..."
@@ -97,6 +111,20 @@ Example: "This approach is highly effective. However, results may vary depending
 ---
 
 ## 3. Structural Tells
+
+### Em-Dash Saturation (2025–2026 #1 Punctuation Tell)
+Modern LLMs lean heavily on em-dashes (`—`) to bolt on appositives, dramatic turns, and afterthoughts in nearly every paragraph.
+
+**Signal**: More than ~1–1.5 em-dashes per 100 words, or multiple em-dashes in back-to-back sentences.
+
+**Fix**: Convert most em-dashes into periods (split the sentence), commas, colons, or parentheses. Keep at most one em-dash per page for genuine emphasis.
+
+### Bold-Lead-In Bullet Uniformity
+Every bulleted list follows `- **Bold Phrase:** Exactly one sentence of explanation.` across 4–6 parallel items.
+
+**Signal**: Four or more consecutive `- **Label:** ...` bullets with uniform length and structure.
+
+**Fix**: Convert narrative points back into tight prose paragraphs, use a comparison table when comparing attributes, or vary bullet length and drop the bold-colon formula.
 
 ### The 3-Section Symmetry Trap
 AI defaults to perfectly symmetrical lists: 3 features, 3 benefits, 3 steps — all identical word count. Real humans write uneven lists because some points matter more than others.

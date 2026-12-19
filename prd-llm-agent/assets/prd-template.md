@@ -2,447 +2,167 @@
 
 ## Executive Summary
 
-**Project:** [Project Name]  
-**Purpose:** [1-2 sentence description of what this project does and why it matters]  
-**Success Criteria:** [Key measurable outcomes]  
-**Timeline:** [Target launch date or timeline]  
-**Strategic Alignment:** [How this fits company/product strategy]
+- **Project:** [Project Name]
+- **Purpose:** [1–2 sentence description of the user problem and solution]
+- **Success Criteria:** [Key measurable outcomes]
+- **Target Milestone:** [Milestone / launch target]
+- **Strategic Alignment:** [How this aligns with product strategy]
 
-## Strategic Context
+## Non-Goals (Explicit Global Exclusions)
 
-**Business Value:** [Why this matters to the business - revenue, cost savings, competitive advantage]
+- ❌ [Out-of-scope capability 1]
+- ❌ [Out-of-scope capability 2]
 
-**Market Opportunity:** [Market size, growth rate, timing considerations]
+---
 
-**Competitive Advantage:** [What makes this unique or better than alternatives]
+## Vertical Slice Plan & File Ownership
 
-**User Pain Point:** [Specific problem being solved for users]
+Split delivery into **lean vertical slices (5–12 requirements each)**. If executing slices in parallel across `git worktrees`, keep write ownership strictly disjoint.
 
-## Phased Implementation Plan
+| Slice | Goal | Spec File | Exclusive Write Ownership | Depends On |
+|-------|------|-----------|---------------------------|------------|
+| Slice 1 | [Core vertical slice] | `docs/specs/slice-01.md` | `[dir-a/**, tests/a/**]` | None |
+| Slice 2 | [Next vertical slice] | `docs/specs/slice-02.md` | `[dir-b/**, tests/b/**]` | Slice 1 |
 
-### Phase 1: [Phase Name] (Estimated: X hours/days)
+---
 
-#### Scope
-What WILL be implemented in this phase:
-- [ ] Feature A with specific behavior
-- [ ] Feature B following pattern in @existing-file.ts
-- [ ] Feature C using library X v2.x
-- [ ] Feature D with XYZ characteristics
+## Active Slice: Slice 1 — [Slice Name]
 
-#### Explicit Exclusions
-What will NOT be implemented in this phase:
-- ❌ [Feature/capability] (Phase [N])
-- ❌ [Feature/capability] (Future consideration)
-- ❌ [Feature/capability] (Not planned)
+### Scope (WILL Implement)
+- [ ] [Feature/behavior 1]
+- [ ] [Feature/behavior 2]
+- [ ] [Feature/behavior 3]
 
-#### Prerequisites
-Must be complete before starting this phase:
-- [ ] Prerequisite 1
-- [ ] Prerequisite 2
-- [ ] Prerequisite 3
+### Explicit Exclusions (WILL NOT Implement in This Slice)
+- ❌ [Excluded item 1] (Slice [N])
+- ❌ [Excluded item 2] (Future / non-goal)
 
-#### Dependencies
-External requirements:
-- Service/API: [Name] v[version]
-- Library: [Name] ≥[version]
-- Infrastructure: [Requirement]
+### Prerequisites & Runtime Baseline
+- [ ] Runtime: [e.g., Node.js 24/26 LTS, Express 5 / TypeScript strict]
+- [ ] Database: [e.g., PostgreSQL 17/18 + migration `001` applied]
+- [ ] Cache / Queue: [e.g., Valkey 8 / Redis 8 running]
+- [ ] Testing & API Spec: [e.g., Vitest / Jest 30, OpenAPI 3.1]
+- [ ] External SDKs: [Pinned major versions in `package.json` + `.env.example` vars]
 
-#### Success Criteria
-Measurable outcomes for this phase:
-- [ ] All functional requirements met
-- [ ] Unit test coverage ≥85%
-- [ ] Performance: [specific metric]
-- [ ] Documentation: [specific requirement]
-- [ ] Zero [severity] errors/warnings
+---
+
+## Machine-Readable Progress State (`docs/specs/feature_list.json`)
+
+Agents MUST update `"passes": true` only after running `test_command` and observing exit code `0`.
+
+```json
+{
+  "spec": "docs/specs/prd.md",
+  "slice": "slice-01",
+  "features": [
+    {
+      "id": "REQ-001",
+      "title": "[Requirement title]",
+      "priority": "MUST",
+      "test_command": "npx vitest run tests/unit/example.test.ts",
+      "passes": false
+    },
+    {
+      "id": "REQ-002",
+      "title": "[Requirement title]",
+      "priority": "MUST",
+      "test_command": "npx vitest run tests/integration/example.test.ts",
+      "passes": false
+    }
+  ]
+}
+```
 
 ---
 
 ## Functional Requirements
 
-### Feature: [Feature Name]
-
-#### [REQ-001] [Requirement Title] (MUST/SHOULD/MAY)
-[Detailed description of the requirement]
+### `[REQ-001]` [Requirement Title] (MUST)
+[Concise description of exact behavior, inputs, and outputs.]
 
 **Acceptance Criteria:**
-- [ ] Specific testable condition 1
-- [ ] Specific testable condition 2
-- [ ] Specific testable condition 3
+- [ ] [Specific, testable condition 1]
+- [ ] [Specific, testable condition 2]
+- [ ] [Error/edge case behavior]
 
-**Implementation Pattern:** [Reference to example or pattern to follow]  
-**Test Command:** `[command to run tests]`  
-**Success Metric:** [How to measure success]
+- **Reference Pattern:** `[path/to/reference-file.ts]`
+- **Files to Create/Modify:** `[path/to/file.ts]`, `[tests/path/test.ts]`
+- **Test Command:** `[npx vitest run tests/path/test.ts]`
 
-#### [REQ-002] [Requirement Title] (MUST/SHOULD/MAY)
-[Detailed description]
-
-**Acceptance Criteria:**
-- [ ] Condition 1
-- [ ] Condition 2
-
-**Implementation Pattern:** Follow @path/to/reference-file.ts  
-**Test Command:** `npm test -- specific.test.js`  
-**Success Metric:** [Specific metric]
+### `[REQ-002]` [Requirement Title] (MUST)
+[Repeat concise block for each requirement in this slice.]
 
 ---
 
-## Technical Specifications
+## Technical Contracts & Standards
 
-### Technology Stack
-- Backend: [Technology] v[version]
-- Frontend: [Technology] v[version]
-- Database: [Technology] v[version]
-- Caching: [Technology] v[version]
-- Testing: [Technology] v[version]
+### Architecture & File Layout
+Reference `AGENTS.md`, `database/schema.sql`, and `docs/standards/coding-standards.md` instead of duplicating full schemas or style guides here.
 
-### File Structure
-Follow existing pattern:
-```
-[project-root]/
-  [directory]/
-    [subdirectory]/  # Purpose
-    [subdirectory]/  # Purpose
-  [directory]/        # Purpose
+```text
+backend/
+  api/routes/       # Route definitions
+  services/         # Business logic
+  repositories/     # Data access
+  utils/errors.ts   # Typed AppError classes
+tests/              # Unit, integration, conformance tests
 ```
 
-### Code Standards
-See @.ai/standards/coding-standards.md for detailed guidelines.
-
-Key requirements:
-- [Standard 1]
-- [Standard 2]
-- [Standard 3]
-- Error handling: ALWAYS use [ErrorClass]
-- Logging: [Specific requirement]
-
-### Database Schema
-See @database/schema.sql for complete schema.
-
-Tables needed for this phase:
-- [table_name] ([columns])
-- [table_name] ([columns])
-
-### API Design
-Follow REST conventions in @.ai/standards/api-design.md
-
-Endpoints for this phase:
-```
-[METHOD]   [/api/path]      # Description
-[METHOD]   [/api/path]      # Description
+### API Contract (OpenAPI 3.1)
+```text
+[METHOD] [/api/v1/resource]   # [Purpose, auth required?]
 ```
 
-Response format:
+Success response:
 ```json
 {
   "success": true,
-  "data": { /* response data */ },
+  "data": {},
   "error": null
 }
 ```
 
-Error format:
+Error response:
 ```json
 {
   "success": false,
   "data": null,
   "error": {
     "code": "ERROR_CODE",
-    "message": "User-friendly message",
-    "details": { /* additional context */ }
+    "message": "Actionable user-facing message",
+    "details": {}
   }
 }
 ```
 
----
-
-## Non-Functional Requirements
-
-### Performance
-- API response time: <[X]ms ([percentile])
-- Database query time: <[X]ms ([percentile])
-- Maximum concurrent users: [number]
-- Cache hit rate: >[X]%
-
-### Security
-- [Specific security requirement]
-- [Specific security requirement]
-- [Specific security requirement]
-- Input validation: [Specific requirement]
-- Authentication: [Specific requirement]
-
-### Reliability
-- Uptime target: [X]%
-- Error rate: <[X]%
-- Retry strategy: [Specific approach]
-- Database: [Specific requirement]
-
-### Scalability
-- Horizontal scaling: [Approach]
-- Database: [Scaling strategy]
-- Caching: [Approach]
-- Rate limiting: [Specific limits]
-
-### Maintainability
-- Code coverage: ≥[X]%
-- Documentation coverage: [X]% of public APIs
-- Linting: Zero errors, zero warnings
-- Type safety: [Requirement]
+### Non-Functional Requirements
+- **Performance:** API <200ms p95; DB queries <50ms p95; Web Vitals LCP <2.5s, INP <200ms, CLS <0.1 (if frontend)
+- **Security:** Argon2id password hashing (if auth), strict schema validation (Zod/Pydantic), parameterized SQL, no secrets in logs or code
+- **Reliability:** Idempotent write endpoints, exponential backoff + jitter for upstream retries
+- **Quality:** Test coverage ≥85% overall (100% critical paths), 0 lint warnings, 0 type errors
 
 ---
 
-## Error Handling Standards
+## Execution, Hooks & Independent Review Workflow
 
-### Error Class Usage
-ALWAYS use the [ErrorClass]:
-
-```[language]
-// Correct
-[example of correct error handling]
-
-// Incorrect - NEVER do this
-[example of incorrect error handling]
-```
-
-### Error Categories
-Follow patterns in @path/to/errors.ts:
-
-- [ErrorType]: [Description] ([HTTP Status])
-- [ErrorType]: [Description] ([HTTP Status])
-- [ErrorType]: [Description] ([HTTP Status])
-
-### Error Logging
-```[language]
-// Include context in error logs
-[example of proper error logging]
-```
+1. **Plan First:** List files to create/modify, migration rollback steps, and confirm all edits stay inside declared file ownership.
+2. **Build with Deterministic Hooks:** Run formatter, linter, typecheck, and targeted tests automatically (`PostToolUse` hook or pre-commit). Never weaken or skip failing assertions.
+3. **Update State:** Flip `"passes": true` in `docs/specs/feature_list.json` per verified requirement.
+4. **Fresh-Context Reviewer Subagent:** Before merging, invoke a read-only subagent with only this PRD, `feature_list.json`, and `git diff` to verify acceptance criteria, exclusions, security, and test integrity.
+5. **Final Verification Commands:**
+   ```bash
+   npm test
+   npm run typecheck
+   npm run lint
+   npm run build
+   ```
+6. **Commit:** Conventional Commits (`feat(scope): concise summary`).
 
 ---
 
-## Documentation Requirements
+## Context References (Load On Demand)
 
-### Code Comments
-- Every function: [Documentation standard] with description, parameters, returns, examples
-- Complex logic: Inline comments explaining "why," not "what"
-- Public APIs: [Documentation format]
-
-Example:
-```[language]
-/**
- * [Description]
- * 
- * @param {[Type]} [name] - [description]
- * @returns {[Type]} [description]
- * @throws {[ErrorType]} [condition]
- * 
- * @example
- * [example usage]
- */
-```
-
-### API Documentation
-- Generate [format] from code comments
-- Serve at [path]
-- Include authentication examples
-
-### README Updates
-Update project README.md with:
-- New features added
-- Environment variables required
-- Migration instructions
-- Breaking changes (if any)
-
----
-
-## Testing Strategy
-
-### Test Coverage Requirements
-- Overall coverage: ≥[X]%
-- Critical paths: [X]%
-- Edge cases: All identified scenarios
-
-### Unit Tests
-Test individual functions in isolation:
-```[language]
-// [path to test file]
-describe('[Component]', () => {
-  describe('[method]', () => {
-    it('should [expected behavior]', async () => {
-      // Arrange
-      [setup code]
-      
-      // Act
-      [action code]
-      
-      // Assert
-      [assertion code]
-    });
-  });
-});
-```
-
-### Integration Tests
-Test component interactions:
-```[language]
-// [path to integration test]
-describe('[Feature]', () => {
-  it('should [complete workflow]', async () => {
-    // Test implementation
-  });
-});
-```
-
-### E2E Tests
-Test complete user flows:
-```[language]
-// [path to e2e test]
-describe('[User Flow]', () => {
-  it('should [complete scenario]', async () => {
-    // Test implementation
-  });
-});
-```
-
-### Performance Tests
-Benchmark critical operations:
-```[language]
-// [path to performance test]
-describe('[Performance]', () => {
-  it('should [meet benchmark]', async () => {
-    // Benchmark implementation
-  });
-});
-```
-
----
-
-## Success Metrics
-
-### Technical Metrics
-- ✅ Test coverage ≥[X]%
-- ✅ Build time <[X] minutes
-- ✅ API response time <[X]ms ([percentile])
-- ✅ Error rate <[X]%
-- ✅ Zero [severity] errors/warnings
-- ✅ All security scans pass
-
-### Business Metrics (if applicable)
-- [Metric]: [Target]
-- [Metric]: [Target]
-- [Metric]: [Target]
-
-### AI-Specific Metrics (for AI features)
-- Model accuracy ≥[X]%
-- Hallucination rate <[X]%
-- Response latency <[X]s
-- User satisfaction ≥[X]/5.0
-
----
-
-## Implementation Workflow
-
-### 1. Pre-Implementation Planning
-Before writing code, provide:
-
-1. **File Plan:**
-   - List all files to be created
-   - List all files to be modified
-   - Explain purpose of each file
-
-2. **Implementation Steps:**
-   - Step-by-step sequence
-   - Dependencies between steps
-   - Verification points
-
-3. **Breaking Changes:**
-   - List backwards-incompatible changes
-   - Migration path
-   - Version compatibility
-
-4. **Rollback Strategy:**
-   - How to revert if needed
-   - Data rollback procedures
-   - Feature flag configuration
-
-### 2. Iterative Development
-For each requirement:
-1. Implement the feature
-2. Write/update tests
-3. Run tests: `[test command]`
-4. Fix any failures
-5. Verify against acceptance criteria
-6. Move to next requirement
-
-### 3. Quality Verification
-After implementation:
-
-Quality checklist:
-- [ ] All tests pass: `[test command]`
-- [ ] Coverage meets threshold: `[coverage command]`
-- [ ] No linting errors: `[lint command]`
-- [ ] No type errors: `[typecheck command]`
-- [ ] Build succeeds: `[build command]`
-- [ ] Documentation generated: `[docs command]`
-- [ ] Security scan passes: `[security command]`
-
-### 4. Git Integration
-Commit with standards:
-
-```
-[type]([scope]): [subject]
-
-[body]
-
-[footer]
-```
-
-Example:
-```
-feat(auth): add JWT authentication middleware
-
-- Implement token generation and validation
-- Add authentication middleware for protected routes
-- Include comprehensive test suite (95% coverage)
-- Update API documentation
-
-Closes #[issue-number]
-```
-
----
-
-## Context Files Reference
-
-### Required Reading
-- `@.ai/standards/coding-standards.md` - Always follow
-- `@.ai/standards/error-handling.md` - For error patterns
-- `@database/schema.sql` - For database structure
-
-### Optional Reading (Load as Needed)
-- `@.ai/patterns/authentication.md` - When implementing auth
-- `@.ai/patterns/caching.md` - When implementing caching
-- `@docs/adr/` - For architecture decisions
-
----
-
-## Verification Checklist
-
-Before considering implementation complete:
-
-- [ ] All acceptance criteria met
-- [ ] All tests passing
-- [ ] Coverage meets threshold
-- [ ] No linting errors
-- [ ] No type errors
-- [ ] Documentation updated
-- [ ] Examples provided
-- [ ] Edge cases handled
-- [ ] Error messages user-friendly
-- [ ] Security vulnerabilities addressed
-- [ ] Performance benchmarks met
-
-For any item not checked, explain the blocker.
-
----
-
-## Notes and Considerations
-
-[Add any additional notes, considerations, or context specific to this project]
+- **Always loaded:** `AGENTS.md`
+- **Standards & ADRs:** `docs/standards/coding-standards.md`, `docs/adr/`
+- **Agent Skills (if present):** `.agents/skills/`
+- **Schema & Error Patterns:** `database/schema.sql`, `backend/utils/errors.ts`

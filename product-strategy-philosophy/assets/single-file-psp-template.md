@@ -16,7 +16,7 @@ structure (`./modular-psp-templates.md`).
 > craft, and make In/Out decisions without guessing.
 >
 > **Last Updated**: {{YYYY-MM-DD}} | **Owner**: {{Name}} | **Stage**: {{Stage}}
-> **Epistemic Tags**: `[Validated]` = proven by evidence | `[Conviction / Bet]` = deliberate founder bet | `[Hypothesis]` = unproven, test before heavy build.
+> **Epistemic Tags**: `[Validated]` = proven by evidence | `[Conviction / Bet]` = deliberate founder bet | `[Hypothesis]` = unproven, test before heavy build | `[Invalidated]` = disproven, kept briefly to prevent re-running dead ideas.
 
 ---
 

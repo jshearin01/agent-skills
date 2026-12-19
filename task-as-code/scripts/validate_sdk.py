@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
 """
-Validate a Task as Code (TaC) SDK for structural completeness and quality.
+Validate a Task as Code (TaC) SDK for structural completeness, runtime importability,
+state JSON roundtrip persistence, and quality.
 
 Usage:
-    python validate_sdk.py <path-to-sdk>
-    python validate_sdk.py design-system-sdk/
-    python validate_sdk.py ./my-sdks/web-research-sdk/ --strict
+    python3 validate_sdk.py <path-to-sdk> [--strict]
+    python3 validate_sdk.py design-system-sdk/
+    python3 validate_sdk.py ./my-sdks/web-research-sdk/ --strict
 
 Checks performed:
-  STRUCTURE  — Required files and directories exist
-  IMPORTS    — SDK modules are importable without errors
-  FUNCTIONS  — All public functions have type hints and docstrings
-  PROMPTS    — llm.py prompt constants follow naming convention (_PROMPT_*)
-  STATE      — TaskState is JSON-serializable (roundtrip test)
-  EXAMPLES   — example files exist and are syntactically valid
-  SKILL      — SKILL.md has required YAML frontmatter
-  QUALITY    — Deeper checks (--strict only): no TODOs, no placeholder functions
+  STRUCTURE  — Required files and directories exist (supports <task>_sdk/ or sdk/)
+  IMPORTS    — SDK package and modules actually import cleanly in isolated sys.path
+  FUNCTIONS  — All top-level public sync/async functions have full type hints + docstrings
+  PROMPTS    — llm.py exists and every LLM-calling function references a _PROMPT_* constant
+  STATE      — TaskState passes a real save_state / load_state JSON roundtrip test
+  EXAMPLES   — example files exist and parse without syntax errors
+  SKILL      — SKILL.md has valid YAML frontmatter (name + description), <500 lines, no TODOs
+  QUALITY    — Deeper checks (--strict only): no NotImplementedError or TODOs anywhere
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
-import importlib.util
-import json
+import importlib
 import re
 import sys
 import tempfile
@@ -45,6 +46,7 @@ class CheckResult:
 @dataclass
 class ValidationReport:
     sdk_path: Path
+    package_name: str
     checks: list[CheckResult] = field(default_factory=list)
 
     @property
@@ -61,144 +63,253 @@ class ValidationReport:
 
 
 # ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def detect_package_name(sdk_path: Path) -> str:
+    """Detect the Python package directory inside an SDK root (<task>_sdk or sdk)."""
+    candidates: list[Path] = []
+    for child in sorted(sdk_path.iterdir()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        if child.name in ("examples", "prompts", "tests", "__pycache__"):
+            continue
+        if (child / "__init__.py").exists():
+            candidates.append(child)
+
+    # Prefer *_sdk packages, then exact 'sdk', then first matching package with core.py
+    for cand in candidates:
+        if cand.name.endswith("_sdk") and (cand / "core.py").exists():
+            return cand.name
+    for cand in candidates:
+        if cand.name == "sdk":
+            return cand.name
+    for cand in candidates:
+        if (cand / "core.py").exists() or (cand / "orchestrate.py").exists():
+            return cand.name
+    if candidates:
+        return candidates[0].name
+    return "sdk"
+
+
+def _isolated_import(sdk_path: Path, pkg_name: str, module_names: list[str]) -> tuple[dict[str, object], list[str]]:
+    """Import package modules with isolated sys.path and clean up sys.modules afterward."""
+    sdk_str = str(sdk_path.resolve())
+    orig_sys_path = list(sys.path)
+    prefixes = (pkg_name, f"{pkg_name}.")
+    saved_modules = {
+        k: v for k, v in sys.modules.items()
+        if k == pkg_name or k.startswith(prefixes[1])
+    }
+    for k in list(saved_modules):
+        sys.modules.pop(k, None)
+
+    imported: dict[str, object] = {}
+    errors: list[str] = []
+
+    try:
+        sys.path.insert(0, sdk_str)
+        importlib.invalidate_caches()
+        for mod_name in module_names:
+            full_name = f"{pkg_name}.{mod_name}" if mod_name else pkg_name
+            try:
+                imported[full_name] = importlib.import_module(full_name)
+            except Exception as exc:
+                errors.append(f"  {full_name}: {type(exc).__name__}: {exc}")
+    finally:
+        sys.path[:] = orig_sys_path
+        for k in list(sys.modules):
+            if k == pkg_name or k.startswith(prefixes[1]):
+                sys.modules.pop(k, None)
+        sys.modules.update(saved_modules)
+
+    return imported, errors
+
+
+def _parse_frontmatter(content: str) -> tuple[dict[str, str] | None, list[str]]:
+    """Parse line-anchored YAML frontmatter (supports simple scalars and block scalars)."""
+    lines = content.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None, ["  SKILL.md does not start with YAML frontmatter (---)"]
+
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+
+    if end_idx is None:
+        return None, ["  SKILL.md frontmatter is not closed (missing closing --- line)"]
+
+    fm_lines = lines[1:end_idx]
+    parsed: dict[str, str] = {}
+    current_key: str | None = None
+    block_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current_key, block_lines
+        if current_key is not None:
+            parsed[current_key] = " ".join(s.strip() for s in block_lines if s.strip()).strip()
+        current_key = None
+        block_lines = []
+
+    key_re = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$")
+    for raw in fm_lines:
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if current_key is not None and (raw.startswith(" ") or raw.startswith("\t")):
+            block_lines.append(raw)
+            continue
+        _flush()
+        m = key_re.match(raw)
+        if m:
+            key, val = m.group(1), m.group(2).strip()
+            if val in (">", "|", ">-", "|-"):
+                current_key = key
+                block_lines = []
+            else:
+                parsed[key] = val.strip("\"'")
+
+    _flush()
+    return parsed, []
+
+
+# ---------------------------------------------------------------------------
 # Individual Checks
 # ---------------------------------------------------------------------------
 
-def check_structure(sdk_path: Path) -> CheckResult:
+def check_structure(sdk_path: Path, pkg: str) -> CheckResult:
     """Verify required files and directories exist."""
     required = [
         "SKILL.md",
-        "requirements.txt",
-        "sdk/__init__.py",
-        "sdk/core.py",
-        "sdk/llm.py",
-        "sdk/orchestrate.py",
-        "sdk/utils.py",
+        f"{pkg}/__init__.py",
+        f"{pkg}/core.py",
+        f"{pkg}/llm.py",
+        f"{pkg}/orchestrate.py",
+        f"{pkg}/utils.py",
         "examples/simple_usage.py",
         "examples/agentic_usage.py",
         "prompts/system.md",
     ]
     missing = [f for f in required if not (sdk_path / f).exists()]
+    has_manifest = (sdk_path / "pyproject.toml").exists() or (sdk_path / "requirements.txt").exists()
+    if not has_manifest:
+        missing.append("pyproject.toml or requirements.txt")
+
     if missing:
         return CheckResult(
             "STRUCTURE", False,
             f"{len(missing)} required file(s) missing",
             [f"  Missing: {f}" for f in missing],
         )
-    return CheckResult("STRUCTURE", True, f"All {len(required)} required files present")
+    return CheckResult("STRUCTURE", True, f"All required files present (package: {pkg})")
 
 
-def check_imports(sdk_path: Path) -> CheckResult:
-    """Verify SDK modules are importable."""
-    modules = ["core", "llm", "orchestrate", "utils"]
-    errors = []
-
-    for mod_name in modules:
-        mod_path = sdk_path / "sdk" / f"{mod_name}.py"
-        if not mod_path.exists():
-            continue
-        try:
-            spec = importlib.util.spec_from_file_location(mod_name, mod_path)
-            if spec is None or spec.loader is None:
-                errors.append(f"  {mod_name}.py: could not create module spec")
-                continue
-            # Parse AST to check syntax without executing (avoids import side effects)
-            source = mod_path.read_text(encoding="utf-8")
-            ast.parse(source)
-        except SyntaxError as e:
-            errors.append(f"  {mod_name}.py: SyntaxError at line {e.lineno}: {e.msg}")
-        except Exception as e:
-            errors.append(f"  {mod_name}.py: {e}")
-
+def check_imports(sdk_path: Path, pkg: str) -> CheckResult:
+    """Verify SDK package and all core modules actually import cleanly."""
+    modules = ["", "core", "llm", "orchestrate", "utils"]
+    _, errors = _isolated_import(sdk_path, pkg, modules)
     if errors:
-        return CheckResult("IMPORTS", False, f"{len(errors)} module(s) have syntax errors", errors)
-    return CheckResult("IMPORTS", True, f"All {len(modules)} modules parse without syntax errors")
+        return CheckResult("IMPORTS", False, f"{len(errors)} module import failure(s)", errors)
+    return CheckResult("IMPORTS", True, f"Package '{pkg}' and all 4 modules imported cleanly")
 
 
-def check_functions(sdk_path: Path) -> CheckResult:
-    """Verify all public functions have type hints and docstrings."""
-    issues = []
+def check_functions(sdk_path: Path, pkg: str) -> CheckResult:
+    """Verify all top-level public sync/async functions have full type hints and docstrings."""
+    issues: list[str] = []
 
-    for mod_file in ["sdk/core.py", "sdk/llm.py"]:
+    for mod_file in [f"{pkg}/core.py", f"{pkg}/llm.py"]:
         path = sdk_path / mod_file
         if not path.exists():
             continue
 
-        source = path.read_text(encoding="utf-8")
         try:
-            tree = ast.parse(source)
+            tree = ast.parse(path.read_text(encoding="utf-8"))
         except SyntaxError:
             continue
 
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef):
+        # Top-level definitions only (do not walk nested helper closures)
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             if node.name.startswith("_"):
-                continue  # skip private functions
+                continue
 
-            # Check docstring
             has_docstring = (
-                node.body
+                bool(node.body)
                 and isinstance(node.body[0], ast.Expr)
                 and isinstance(node.body[0].value, ast.Constant)
                 and isinstance(node.body[0].value.value, str)
+                and bool(node.body[0].value.value.strip())
             )
-
-            # Check return type annotation
             has_return_type = node.returns is not None
 
-            # Check at least some arg annotations (skip 'self')
-            args = [a for a in node.args.args if a.arg not in ("self", "cls")]
-            annotated = sum(1 for a in args if a.annotation is not None)
-            has_type_hints = len(args) == 0 or annotated > 0
+            all_args: list[ast.arg] = (
+                list(node.args.posonlyargs)
+                + list(node.args.args)
+                + list(node.args.kwonlyargs)
+            )
+            if node.args.vararg is not None:
+                all_args.append(node.args.vararg)
+            if node.args.kwarg is not None:
+                all_args.append(node.args.kwarg)
+
+            unannotated = [
+                a.arg for a in all_args
+                if a.arg not in ("self", "cls") and a.annotation is None
+            ]
 
             if not has_docstring:
                 issues.append(f"  {mod_file}:{node.lineno} {node.name}() — missing docstring")
             if not has_return_type:
                 issues.append(f"  {mod_file}:{node.lineno} {node.name}() — missing return type hint")
-            if not has_type_hints and args:
-                issues.append(f"  {mod_file}:{node.lineno} {node.name}() — missing parameter type hints")
+            if unannotated:
+                issues.append(
+                    f"  {mod_file}:{node.lineno} {node.name}() — unannotated parameter(s): {', '.join(unannotated)}"
+                )
 
     if issues:
         return CheckResult(
             "FUNCTIONS", False,
-            f"{len(issues)} function(s) missing docstrings or type hints",
-            issues[:10] + (["  ... (truncated)"] if len(issues) > 10 else []),
+            f"{len(issues)} function annotation/docstring issue(s)",
+            issues[:15] + (["  ... (truncated)"] if len(issues) > 15 else []),
         )
-    return CheckResult("FUNCTIONS", True, "All public functions have docstrings and type hints")
+    return CheckResult("FUNCTIONS", True, "All top-level public functions have docstrings and complete type hints")
 
 
-def check_prompts(sdk_path: Path) -> CheckResult:
-    """Verify llm.py prompt constants follow the _PROMPT_* naming convention."""
-    llm_path = sdk_path / "sdk" / "llm.py"
+def check_prompts(sdk_path: Path, pkg: str) -> CheckResult:
+    """Verify llm.py exists and prompt constants follow _PROMPT_* convention."""
+    llm_path = sdk_path / pkg / "llm.py"
     if not llm_path.exists():
-        return CheckResult("PROMPTS", True, "llm.py not found, skipping")
-
-    source = llm_path.read_text(encoding="utf-8")
-    issues = []
+        return CheckResult("PROMPTS", False, f"{pkg}/llm.py not found")
 
     try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return CheckResult("PROMPTS", False, "llm.py has syntax errors, skipping prompt check")
+        tree = ast.parse(llm_path.read_text(encoding="utf-8"))
+    except SyntaxError as exc:
+        return CheckResult("PROMPTS", False, f"{pkg}/llm.py has SyntaxError at line {exc.lineno}")
 
-    # Find module-level string assignments
-    prompt_constants = set()
-    for node in ast.walk(tree):
+    issues: list[str] = []
+    prompt_constants: set[str] = set()
+
+    # Collect module-level _PROMPT_* constants
+    for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id.startswith("_PROMPT_"):
                     prompt_constants.add(target.id)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id.startswith("_PROMPT_"):
+                prompt_constants.add(node.target.id)
 
-    # Check that llm functions that call call_llm have a corresponding _PROMPT_*
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef):
+    # Check top-level public functions that call call_llm reference a _PROMPT_* constant
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if node.name.startswith("_"):
             continue
 
-        # Check if function body references call_llm
         calls_llm = False
+        uses_prompt_const = False
         for child in ast.walk(node):
             if isinstance(child, ast.Call):
                 func = child.func
@@ -206,170 +317,180 @@ def check_prompts(sdk_path: Path) -> CheckResult:
                     calls_llm = True
                 elif isinstance(func, ast.Attribute) and func.attr == "call_llm":
                     calls_llm = True
-
-        if not calls_llm:
-            continue
-
-        # Check if this function uses a _PROMPT_* constant
-        uses_prompt_const = False
-        for child in ast.walk(node):
-            if isinstance(child, ast.Name) and child.id.startswith("_PROMPT_"):
+            elif isinstance(child, ast.Name) and child.id.startswith("_PROMPT_"):
                 uses_prompt_const = True
 
-        if not uses_prompt_const:
+        if calls_llm and not uses_prompt_const:
             issues.append(
-                f"  {node.name}() calls call_llm but doesn't reference a _PROMPT_* constant"
+                f"  {node.name}() calls call_llm without referencing a _PROMPT_* constant"
             )
 
     if not prompt_constants:
-        issues.append("  No _PROMPT_* constants found in llm.py")
+        issues.append(f"  No module-level _PROMPT_* constants found in {pkg}/llm.py")
 
     if issues:
         return CheckResult("PROMPTS", False, "Prompt constant issues found", issues)
     return CheckResult(
         "PROMPTS", True,
-        f"Found {len(prompt_constants)} _PROMPT_* constant(s); all llm functions reference them"
+        f"Found {len(prompt_constants)} _PROMPT_* constant(s); all LLM functions reference them",
     )
 
 
-def check_state(sdk_path: Path) -> CheckResult:
-    """Verify TaskState is JSON-serializable."""
-    orch_path = sdk_path / "sdk" / "orchestrate.py"
+def check_state(sdk_path: Path, pkg: str) -> CheckResult:
+    """Verify orchestrate.py implements required APIs and passes a live JSON roundtrip."""
+    orch_path = sdk_path / pkg / "orchestrate.py"
     if not orch_path.exists():
-        return CheckResult("STATE", False, "orchestrate.py not found")
+        return CheckResult("STATE", False, f"{pkg}/orchestrate.py not found")
 
-    source = orch_path.read_text(encoding="utf-8")
-    issues = []
+    imported, errors = _isolated_import(sdk_path, pkg, ["orchestrate"])
+    if errors:
+        return CheckResult("STATE", False, "Failed to import orchestrate module", errors)
+
+    orch = imported[f"{pkg}.orchestrate"]
+    required_attrs = ("TaskState", "save_state", "load_state", "run_task_loop", "resume_task_loop")
+    missing = [name for name in required_attrs if not hasattr(orch, name)]
+    if missing:
+        return CheckResult(
+            "STATE", False,
+            f"Missing required orchestrate exports: {', '.join(missing)}",
+        )
 
     try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return CheckResult("STATE", False, "orchestrate.py has syntax errors")
+        TaskState = getattr(orch, "TaskState")
+        save_state = getattr(orch, "save_state")
+        load_state = getattr(orch, "load_state")
 
-    # Check that TaskState dataclass exists
-    has_task_state = any(
-        isinstance(node, ast.ClassDef) and node.name == "TaskState"
-        for node in ast.walk(tree)
-    )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_dir = Path(tmpdir)
+            state = TaskState(
+                task_id="validate-roundtrip-001",
+                goal="verify json serialization roundtrip",
+            )
+            state.results.append({"id": "item-1", "score": 0.95})
+            state.visited.append("item-1")
+            state.metadata["validated"] = True
 
-    # Check that required functions exist
-    function_names = {
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef)
-    }
+            saved_path = save_state(state, state_dir)
+            if not Path(saved_path).exists():
+                return CheckResult("STATE", False, "save_state did not create state.json")
 
-    required_fns = {"save_state", "load_state", "run_task_loop", "resume_task_loop"}
-    missing_fns = required_fns - function_names
+            loaded = load_state(state_dir, "validate-roundtrip-001")
+            if loaded is None:
+                return CheckResult("STATE", False, "load_state returned None after save_state")
 
-    if not has_task_state:
-        issues.append("  TaskState class not found in orchestrate.py")
-    if missing_fns:
-        issues.append(f"  Missing required functions: {', '.join(sorted(missing_fns))}")
+            if (
+                loaded.task_id != state.task_id
+                or loaded.goal != state.goal
+                or loaded.results != state.results
+                or loaded.visited != state.visited
+                or loaded.metadata != state.metadata
+            ):
+                return CheckResult("STATE", False, "Loaded TaskState did not match saved state")
+    except Exception as exc:
+        return CheckResult("STATE", False, f"TaskState roundtrip failed: {type(exc).__name__}: {exc}")
 
-    # Check that json and dataclasses are imported (needed for serialization)
-    imports = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imports.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                imports.add(node.module.split(".")[0])
-
-    if "json" not in imports:
-        issues.append("  'json' module not imported (needed for state serialization)")
-    if "dataclasses" not in imports:
-        issues.append("  'dataclasses' module not imported (needed for asdict())")
-
-    if issues:
-        return CheckResult("STATE", False, "State management issues found", issues)
-    return CheckResult(
-        "STATE", True,
-        f"TaskState class found; {len(required_fns)} required functions present"
-    )
+    return CheckResult("STATE", True, "TaskState save_state/load_state JSON roundtrip passed")
 
 
-def check_examples(sdk_path: Path) -> CheckResult:
+def check_examples(sdk_path: Path, _pkg: str) -> CheckResult:
     """Verify example files exist and are syntactically valid Python."""
     examples = ["examples/simple_usage.py", "examples/agentic_usage.py"]
-    issues = []
+    issues: list[str] = []
 
     for example in examples:
         path = sdk_path / example
         if not path.exists():
             issues.append(f"  Missing: {example}")
             continue
-        source = path.read_text(encoding="utf-8")
         try:
-            ast.parse(source)
-        except SyntaxError as e:
-            issues.append(f"  {example}: SyntaxError at line {e.lineno}: {e.msg}")
+            ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError as exc:
+            issues.append(f"  {example}: SyntaxError at line {exc.lineno}: {exc.msg}")
 
     if issues:
         return CheckResult("EXAMPLES", False, "Example file issues found", issues)
-    return CheckResult("EXAMPLES", True, "Both example files present and valid")
+    return CheckResult("EXAMPLES", True, "Both example files present and syntactically valid")
 
 
-def check_skill_md(sdk_path: Path) -> CheckResult:
-    """Verify SKILL.md has YAML frontmatter with required fields."""
+def check_skill_md(sdk_path: Path, _pkg: str) -> CheckResult:
+    """Verify SKILL.md has valid YAML frontmatter, <500 lines, and no TODOs."""
     skill_path = sdk_path / "SKILL.md"
     if not skill_path.exists():
         return CheckResult("SKILL", False, "SKILL.md not found")
 
     content = skill_path.read_text(encoding="utf-8")
-    issues = []
+    lines = content.splitlines()
+    issues: list[str] = []
 
-    if not content.startswith("---"):
-        issues.append("  SKILL.md does not start with YAML frontmatter (---)")
-    else:
-        end = content.find("---", 3)
-        if end == -1:
-            issues.append("  SKILL.md frontmatter not closed (missing closing ---)")
-        else:
-            frontmatter = content[3:end]
-            if "name:" not in frontmatter:
-                issues.append("  SKILL.md frontmatter missing 'name:' field")
-            if "description:" not in frontmatter:
-                issues.append("  SKILL.md frontmatter missing 'description:' field")
+    fm, fm_errors = _parse_frontmatter(content)
+    issues.extend(fm_errors)
+    if fm is not None:
+        if not fm.get("name"):
+            issues.append("  SKILL.md frontmatter missing non-empty 'name:' field")
+        if not fm.get("description"):
+            issues.append("  SKILL.md frontmatter missing non-empty 'description:' field")
 
-    # Check for placeholder text
-    if "TODO" in content:
+    if len(lines) >= 500:
+        issues.append(f"  SKILL.md is {len(lines)} lines (must be < 500 lines)")
+
+    if re.search(r"\bTODO\b", content):
         issues.append("  SKILL.md still contains TODO placeholder text")
 
     if issues:
         return CheckResult("SKILL", False, "SKILL.md issues found", issues)
-    return CheckResult("SKILL", True, "SKILL.md has valid frontmatter with name and description")
+    return CheckResult("SKILL", True, f"SKILL.md valid ({len(lines)} lines, name & description present)")
 
 
-def check_quality(sdk_path: Path) -> CheckResult:
-    """Strict quality checks: no NotImplementedError, no TODO comments in SDK."""
-    issues = []
+def check_quality(sdk_path: Path, pkg: str) -> CheckResult:
+    """Strict quality checks: no NotImplementedError or TODOs in code, docstrings, or prompts."""
+    issues: list[str] = []
 
-    for mod in ["sdk/core.py", "sdk/llm.py", "sdk/orchestrate.py", "sdk/utils.py"]:
-        path = sdk_path / mod
+    py_files = [
+        f"{pkg}/core.py",
+        f"{pkg}/llm.py",
+        f"{pkg}/orchestrate.py",
+        f"{pkg}/utils.py",
+        "examples/simple_usage.py",
+        "examples/agentic_usage.py",
+    ]
+    todo_re = re.compile(r"(?:#\s*TODO\b|<!--\s*TODO\b|\bTODO\s*:|\bTODO\s+—)", re.IGNORECASE)
+
+    for rel in py_files:
+        path = sdk_path / rel
         if not path.exists():
             continue
         source = path.read_text(encoding="utf-8")
 
         if "NotImplementedError" in source:
             count = source.count("NotImplementedError")
-            issues.append(f"  {mod}: {count} NotImplementedError(s) — placeholder functions remain")
+            issues.append(f"  {rel}: {count} NotImplementedError(s) — placeholder function(s) remain")
 
-        todo_lines = [
-            f"line {i+1}: {line.strip()[:80]}"
-            for i, line in enumerate(source.splitlines())
-            if "# TODO" in line or "# todo" in line.lower()
+        todo_hits = [
+            i + 1 for i, line in enumerate(source.splitlines())
+            if todo_re.search(line)
         ]
-        if todo_lines:
-            issues.append(f"  {mod}: {len(todo_lines)} TODO comment(s)")
+        if todo_hits:
+            issues.append(f"  {rel}: TODO marker(s) on line(s) {', '.join(map(str, todo_hits[:5]))}")
+
+    for doc_rel in ("prompts/system.md", "SKILL.md"):
+        path = sdk_path / doc_rel
+        if not path.exists():
+            continue
+        source = path.read_text(encoding="utf-8")
+        todo_hits = [
+            i + 1 for i, line in enumerate(source.splitlines())
+            if todo_re.search(line)
+        ]
+        if todo_hits:
+            issues.append(f"  {doc_rel}: TODO marker(s) on line(s) {', '.join(map(str, todo_hits[:5]))}")
 
     if issues:
         return CheckResult(
             "QUALITY", False,
-            f"{len(issues)} quality issue(s) found (placeholder or incomplete code)",
+            f"{len(issues)} strict quality issue(s) found",
             issues,
         )
-    return CheckResult("QUALITY", True, "No placeholder functions or TODO comments in SDK modules")
+    return CheckResult("QUALITY", True, "No placeholder functions or TODO markers remain")
 
 
 # ---------------------------------------------------------------------------
@@ -378,7 +499,9 @@ def check_quality(sdk_path: Path) -> CheckResult:
 
 def validate(sdk_path: Path, strict: bool = False) -> ValidationReport:
     """Run all validation checks on an SDK directory."""
-    report = ValidationReport(sdk_path=sdk_path)
+    resolved = sdk_path.resolve()
+    pkg = detect_package_name(resolved)
+    report = ValidationReport(sdk_path=resolved, package_name=pkg)
 
     checks = [
         check_structure,
@@ -389,21 +512,19 @@ def validate(sdk_path: Path, strict: bool = False) -> ValidationReport:
         check_examples,
         check_skill_md,
     ]
-
     if strict:
         checks.append(check_quality)
 
     for check_fn in checks:
-        result = check_fn(sdk_path)
-        report.checks.append(result)
+        report.checks.append(check_fn(resolved, pkg))
 
     return report
 
 
 def print_report(report: ValidationReport) -> None:
     """Print the validation report to stdout."""
-    print(f"\nTaC SDK Validation: {report.sdk_path.name}")
-    print("=" * 50)
+    print(f"\nTaC SDK Validation: {report.sdk_path.name} (package: {report.package_name})")
+    print("=" * 60)
 
     for check in report.checks:
         icon = "✓" if check.passed else "✗"
@@ -411,7 +532,7 @@ def print_report(report: ValidationReport) -> None:
         for detail in check.details:
             print(f"             {detail}")
 
-    print("-" * 50)
+    print("-" * 60)
     print(f"  Result: {report.pass_count}/{len(report.checks)} checks passed")
     if report.passed:
         print("  ✓ SDK is valid and ready for use")
@@ -420,22 +541,24 @@ def print_report(report: ValidationReport) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Entry Point
-# ---------------------------------------------------------------------------
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Validate a Task as Code (TaC) SDK.")
+    parser.add_argument("sdk_path", help="Path to the SDK root directory")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Also enforce zero NotImplementedError placeholders and zero TODO markers",
+    )
+    return parser.parse_args(argv)
+
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print(__doc__)
+    args = _parse_args(sys.argv[1:])
+    target = Path(args.sdk_path)
+    if not target.exists():
+        print(f"Error: {target} does not exist.", file=sys.stderr)
         sys.exit(1)
 
-    sdk_path = Path(sys.argv[1])
-    strict = "--strict" in sys.argv
-
-    if not sdk_path.exists():
-        print(f"Error: {sdk_path} does not exist.", file=sys.stderr)
-        sys.exit(1)
-
-    report = validate(sdk_path, strict=strict)
+    report = validate(target, strict=args.strict)
     print_report(report)
     sys.exit(0 if report.passed else 1)

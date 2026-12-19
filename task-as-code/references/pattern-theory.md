@@ -1,263 +1,123 @@
-# Task as Code (TaC) — Pattern Theory
+# Task as Code (TaC) — Pattern Theory & 2026 Ecosystem
 
 ## Table of Contents
-1. Origin: Search as Code
+1. Origin & 2026 Code-Execution Ecosystem
 2. The Generalization
 3. Three Architectural Layers
-4. Task Domain Taxonomy
-5. The Control-Plane LLM's Role
-6. Failure Modes to Avoid
+4. Sandboxing & Execution Safety
+5. Task Domain Taxonomy
+6. The Control-Plane LLM's Role
+7. Failure Modes to Avoid
 
 ---
 
-## 1. Origin: Search as Code
+## 1. Origin & 2026 Code-Execution Ecosystem
 
-Perplexity's Search as Code (SaC, 2026) introduced a new architecture for agentic search.
-Instead of calling a search API as a monolithic black box, they rearchitected their search
-stack into composable Python SDK primitives. A control-plane LLM generates Python code
-that orchestrates these primitives — running in a secure sandbox — to build bespoke
-retrieval pipelines tailored to each specific request.
+Task as Code (TaC) sits at the center of a major 2025–2026 architectural convergence: **agents perform dramatically better when they compose typed code primitives in a sandbox rather than looping through dozens of serial JSON tool calls.**
 
-The results were dramatic: SaC achieved 2.5× higher performance than non-SaC systems on
-the WANDR complex research benchmark, while reducing token usage by up to 85% on specific
-tasks. The key mechanism: instead of forcing models into repeated serial function calls
-(where each call brings ALL results into model context), models write code that runs
-hundreds of retrieval operations deterministically, then surface only the most relevant
-information as model context.
+Four complementary patterns define this ecosystem:
 
-The architectural insight SaC demonstrated:
-> "Every part of this architecture is necessary to unlock these capabilities. Without
-> intelligent models, the system cannot reason over search strategy. Without sandboxes,
-> models are forced into serial I/O and inefficient token-space processing. And without
-> an atomized search stack, the model has nothing to orchestrate."
+| Architecture / Framework | Core Idea | Relationship to TaC |
+|--------------------------|-----------|---------------------|
+| **Perplexity Search as Code (SaC)** | Decompose retrieval into composable Python primitives orchestrated by LLM-generated code in a sandbox; large accuracy and token-efficiency gains on multi-hop research | Direct inspiration for TaC's 3-layer pattern (Control Plane + Domain SDK + Filesystem State) |
+| **Cloudflare Code Mode** | Convert MCP server tool catalogs into typed API bindings so the LLM writes compact code instead of loading 50+ raw JSON tool schemas into context | Solves the same token-bloat problem on the TypeScript/edge side; TaC packages domain primitives as reusable Python SDKs |
+| **Anthropic Code Execution with MCP / Programmatic Tool Calling (PTC)** | Execute model-generated code inside a container sandbox that invokes tools programmatically, filters/joins data in code, and returns only compact summaries to the model | Ideal runtime harness for executing TaC orchestration scripts |
+| **Hugging Face `smolagents` (`CodeAgent`)** | Open-source Python agent loop where actions are Python code blocks calling registered tools inside a sandbox (Docker, E2B, Modal, Blaxel, WASM) | Drop-in open-source control-plane runner for any TaC SDK |
+
+**Why code orchestration beats serial JSON tool loops:**
+- **Zero intermediate token bloat:** Filtering 1,000 records, deduplicating, joining 3 sources, and retrying transient failures happen in Python memory instead of streaming 100K tokens through the LLM on every loop iteration.
+- **Native control flow & parallelism:** Loops, conditionals, `ThreadPoolExecutor` / `asyncio.gather`, and early exits come for free from Python.
+- **Dynamic adaptation:** The control-plane LLM writes a bespoke pipeline per user request rather than being locked into a static workflow.
 
 ---
 
 ## 2. The Generalization
 
-SaC's power comes not from search-specific properties but from a general architectural
-principle: **expose domain operations as composable SDK primitives, then let a
-control-plane LLM generate orchestration code.**
-
-This principle applies to any task domain with sufficient complexity:
+Expose domain operations as composable, typed Python SDK primitives (`<task_name>_sdk`), then let a control-plane LLM generate orchestration code:
 
 | Domain | Traditional Approach | TaC Approach |
 |--------|---------------------|--------------|
-| Web Research | Call search API → hand full results to model | `sdk.search.web_many()`, `sdk.llm.extract_fields()`, `sdk.core.dedupe_by()` |
-| Design System Generation | Giant "generate a design system" prompt | `generate_color_tokens()`, `create_component()`, `validate_contrast()`, `assemble_theme()` |
-| Data Analysis | Paste CSV, ask for insights | `load_dataset()`, `profile_column()`, `detect_anomalies()`, `score_correlation()`, `summarize_trends()` |
-| Code Review | Paste code, ask for feedback | `parse_ast()`, `detect_patterns()`, `score_complexity()`, `classify_smell()`, `suggest_refactor()` |
-| Document Processing | "Summarize this document" | `chunk_document()`, `extract_entities()`, `classify_section()`, `score_relevance()`, `synthesize_summary()` |
-| Competitive Intelligence | "Research competitor X" | `fetch_company_data()`, `extract_product_features()`, `score_threat()`, `compare_positioning()` |
-
-The pattern is always: **atomic primitives + embedded LLM sub-calls + orchestrating code.**
+| Web Research | Call search API → dump full results into model context | `core.fetch_pages()`, `core.dedupe_by()`, `llm.extract_fields_many()` |
+| Design System Generation | Giant "generate a design system" prompt | `core.validate_contrast()`, `llm.generate_tokens()`, `core.assemble_theme()` |
+| Data Analysis | Paste CSV, ask for insights | `core.load_dataset()`, `core.profile_columns()`, `llm.summarize_anomalies()` |
+| Code Review | Paste files, ask for feedback | `core.parse_ast()`, `core.score_complexity()`, `llm.classify_smell_many()` |
+| Document Processing | "Summarize this corpus" | `core.segment_document()`, `llm.extract_entities_many()`, `llm.synthesize_summary()` |
+| Competitive Intelligence | "Research competitor X" | `core.fetch_company_data()`, `llm.extract_features_many()`, `core.rank_by()` |
 
 ---
 
 ## 3. Three Architectural Layers
 
 ### Layer 1: Control Plane (the orchestrating LLM)
+The control-plane LLM reads `<task-name>-sdk/SKILL.md` and `prompts/system.md`, then generates Python code that composes SDK primitives for the current request. It delegates domain-heavy logic to the SDK and writes plain Python only for request-specific glue (custom sorting, regexes, aggregations).
 
-The control-plane LLM:
-- Reads the task goal and the SDK's `SKILL.md`
-- Generates Python code that orchestrates SDK calls into a task-specific pipeline
-- Adapts the pipeline to the specific request — NOT a fixed pipeline
-- Handles control flow: conditionals, loops, fan-outs, retries, early exits
+### Layer 2: SDK Layer (`<task_name>_sdk/`)
+- **`core.py`:** Deterministic atomic primitives (pure transforms and explicit-timeout I/O, zero LLM calls).
+- **`llm.py`:** Narrow LLM-powered operations — one module-level `_PROMPT_*` constant per function, typed dataclass or Pydantic v2 output (or native Structured Outputs), plus parallel `*_many()` batch variants.
+- **`utils.py`:** Standalone, provider-agnostic `call_llm`, `parse_json_robust`, `retry`, `batch`, `dedupe_by`, `flatten`.
 
-**Key insight:** The LLM should not be writing business logic inline. It should be
-*assembling pre-built, domain-specific primitives* into a pipeline. Think of the LLM
-as a senior engineer who knows the SDK well enough to write orchestration code, but
-delegates the actual domain operations to the SDK's battle-tested functions.
+### Layer 3: State Layer (`orchestrate.py` — Filesystem Persistence)
+Multi-turn workflows persist explicit `TaskState` JSON checkpoints atomically (`tmp_file.replace(state_file)`) rather than relying on implicit REPL variables:
 
-**Gap filling:** When the SDK doesn't cover something, the model writes plain Python
-code alongside SDK calls. The SDK provides core domain primitives; Python fills gaps.
-A complex regex, a custom aggregation, a domain-specific heuristic — these belong in
-the generated orchestration code, not in the SDK itself.
-
-### Layer 2: SDK Layer (domain primitives)
-
-The SDK provides:
-
-- **Atomic primitives (`core.py`)** — single-purpose, deterministic, typed Python functions
-- **LLM-powered operations (`llm.py`)** — functions encapsulating exactly one LLM sub-call,
-  with the prompt stored as a module-level constant
-- **Composite helpers** — optional shortcuts combining 2–4 primitives for common patterns;
-  these are conveniences, never the only path
-
-The SDK is designed for the control-plane LLM, not for human developers. Its design goals:
-- **Discoverable** — function names predict behavior; no surprises
-- **Composable** — outputs of one function are valid inputs of another
-- **Batch-capable** — every operation has a `*_many` variant for high-volume use
-- **Transparent** — all prompts visible at module level, not buried in logic
-
-### Layer 3: State Layer (filesystem persistence)
-
-Multi-turn agentic workflows need to persist intermediate state across turns. TaC uses
-filesystem-based serialization (JSON files) rather than in-memory state (REPL variables).
-
-**Why filesystem over REPL?**
-
-Perplexity tested both approaches and found: filesystem-based serialization provides
-better reliability on long trajectories. The hypothesis is that requiring models to
-*declare* what state matters — by writing serialization code — helps them manage
-state more deliberately. Implicit REPL state accumulates without accounting, leading
-to "cluttered namespace" problems on long runs (like a 100-cell Jupyter notebook).
-
-**State layout:**
-```
+```text
 .tac_state/
 └── <task_id>/
-    ├── state.json       ← Current TaskState (atomically overwritten each turn)
-    ├── turns.jsonl      ← Append-only turn log (one entry per turn)
-    └── artifacts/       ← Large intermediate files
-        ├── turn_0/
-        └── turn_1/
+    ├── state.json       ← Current TaskState (atomically replaced each turn)
+    ├── turns.jsonl      ← Append-only turn audit log
+    └── artifacts/       ← Large intermediate files (stored by path reference)
 ```
 
----
-
-## 4. Task Domain Taxonomy
-
-Different domains require different SDK shapes. The four main domain types:
-
-### Type 1: Retrieval Domains
-**Goal:** Find and collect relevant information from external sources.
-
-**Examples:** Web research, knowledge base search, patent discovery, news monitoring
-
-**Primitive pattern:**
-- `fetch_*` — acquire data (HTTP, API, filesystem)
-- `filter_*` — narrow by criteria  
-- `rank_*` / `score_*` — relevance scoring
-- `dedupe_*` — remove duplicates by key
-- `extract_*` *(LLM)* — pull structured fields from unstructured text
-- `verify_*` *(LLM)* — confirm facts, validate extraction quality
-
-**Orchestration shape:** fan-out over query variants → filter → rank → extract → verify → dedupe
-
-**Key challenge:** Token pollution. Monolithic search brings ALL results into context; TaC
-primitives let the model filter/extract before surfacing anything to the main context.
-
-### Type 2: Generation Domains
-**Goal:** Produce structured artifacts from specifications.
-
-**Examples:** Design systems, code generation, report writing, API design, test suite creation
-
-**Primitive pattern:**
-- `parse_spec_*` *(LLM)* — understand and normalize the input specification
-- `plan_*` *(LLM)* — decompose spec into ordered sub-tasks
-- `generate_*` *(LLM)* — produce atomic artifact components
-- `validate_*` — check generated artifacts against rules (deterministic + LLM)
-- `assemble_*` — combine components into the final artifact
-- `refine_*` *(LLM)* — improve artifact based on validation feedback
-
-**Orchestration shape:** parse → plan → parallel generate → validate → assemble → refine loop
-
-**Key challenge:** Coherence across components. The `assemble_*` and `validate_*` functions
-must enforce cross-component consistency (e.g., design tokens used consistently across
-all components).
-
-### Type 3: Analysis Domains
-**Goal:** Produce insights, scores, or structured summaries from input data.
-
-**Examples:** Code review, data analysis, security audit, UX review, financial analysis
-
-**Primitive pattern:**
-- `load_*` — read input data in various formats
-- `profile_*` — compute statistical or structural properties
-- `segment_*` / `chunk_*` — divide input into analysis units
-- `classify_*` *(LLM)* — assign categories to segments
-- `score_*` — compute quality/relevance/risk scores
-- `summarize_*` *(LLM)* — produce natural language synthesis
-
-**Orchestration shape:** load → profile → segment → parallel classify/score → aggregate → summarize
-
-**Key challenge:** Analysis unit sizing. Segments must be large enough to be meaningful but
-small enough for LLM calls to be accurate. Profile the input first to set segment sizes.
-
-### Type 4: Transformation Domains
-**Goal:** Convert input data into a different structure, format, or schema.
-
-**Examples:** ETL pipelines, format conversion, data normalization, schema migration
-
-**Primitive pattern:**
-- `read_*` — parse source format
-- `validate_schema_*` — verify input structure
-- `map_*` — transform fields according to mapping rules
-- `normalize_*` — standardize values (dates, currencies, units)
-- `enrich_*` *(LLM)* — add inferred fields from existing data
-- `write_*` — serialize to target format
-
-**Orchestration shape:** read → validate → map → normalize → enrich → write
-
-**Key challenge:** Data fidelity. Every transformation must be auditable. Build a
-`transform_record(record, context)` function that returns `{"input": record, "output": transformed, "changes": [...]}`
-for full traceability.
+Explicit filesystem state prevents cluttered-namespace drift on long trajectories and allows clean recovery via `resume_task_loop()`.
 
 ---
 
-## 5. The Control-Plane LLM's Role
+## 4. Sandboxing & Execution Safety
 
-The control-plane LLM reads the SDK's `SKILL.md` and `prompts/system.md` before
-generating orchestration code. Its cognitive model of the SDK must include:
+Executing LLM-generated code is **remote code execution by design** — especially when the code processes untrusted web pages, PDFs, emails, or third-party data (indirect prompt injection). Never run generated TaC scripts directly on a developer workstation or production host with ambient secrets.
 
-1. **What primitives exist** — the function inventory (from the SKILL.md table)
-2. **When to use each** — the usage guidance in SKILL.md
-3. **How to compose them** — the few-shot examples in SKILL.md
-4. **How to manage state** — the state management section in SKILL.md
+### Choosing a Sandbox Runtime
+| Runtime | Isolation Mechanism | Best Fit |
+|---------|--------------------|----------|
+| **E2B / Modal / Daytona** | Ephemeral Firecracker / gVisor microVMs | Production SaaS agents running untrusted Python |
+| **Cloudflare Sandboxes** | Isolated container instances alongside Workers | Edge-hosted agent platforms & Code Mode backends |
+| **Rootless Docker / Podman** | Namespaces + seccomp + read-only rootfs | Self-hosted internal pipelines and CI runners |
+| **Pyodide / WebAssembly (WASM)** | Linear memory sandbox in browser/edge runtime | Pure-Python transforms without native C extensions or sockets |
 
-The control-plane LLM brings domain-agnostic orchestration skills (loops, parallelism,
-error handling, data transformation) and applies them to the SDK's domain-specific
-primitives. The SDK teaches the domain; the model brings the orchestration.
-
-**Implication for SDK design:** Every function in the SDK must be self-describing.
-The LLM cannot run the code to experiment. It must infer correct usage from the function
-name, docstring, and type hints alone. This is why naming and docstrings are not optional.
+### Mandatory Hardening Checklist
+1. **Least-privilege secrets (never in sandbox env):** Keep provider API keys and database credentials outside the sandbox. Route LLM and external API calls through a trusted host/egress proxy that attaches scoped credentials and enforces rate/spend limits.
+2. **Default-deny egress:** Block cloud metadata IPs (`169.254.169.254`), RFC 1918 internal subnets, and unapproved domains. Allowlist only required endpoints.
+3. **Hard resource limits:** Enforce wall-clock timeout, CPU/RAM limits, PID limits, read-only root filesystem, and bounded writable workspace (e.g., `/tmp` quota).
+4. **Output truncation & audit logging:** Cap stdout/stderr returned to the LLM context so a noisy script cannot cause context rot or token spikes; log every executed script and exit code.
 
 ---
 
-## 6. Failure Modes to Avoid
+## 5. Task Domain Taxonomy
 
-### Failure 1: Coarse SDK (Insufficiently Atomic)
-The SDK exposes only end-to-end operations like `do_the_whole_task()`. The
-control-plane LLM can't adapt the pipeline — there's nothing to compose.
+| Domain Type | Goal | Core Primitives (`core.py`) | LLM Primitives (`llm.py`) | Orchestration Shape |
+|-------------|------|-----------------------------|---------------------------|---------------------|
+| **Retrieval** | Collect & distill external data | `fetch_*`, `filter_*`, `dedupe_by`, `score_*` | `extract_*`, `verify_*` | Fan-out → dedupe → rank → batch extract → verify |
+| **Generation** | Produce structured artifacts | `parse_spec_*`, `validate_*`, `assemble_*` | `plan_*`, `generate_*`, `refine_*` | Parse → plan → parallel generate → validate → refine |
+| **Analysis** | Score, classify & synthesize | `load_*`, `profile_*`, `segment_*`, `score_*` | `classify_*`, `summarize_*` | Load → profile → segment → batch classify → summarize |
+| **Transformation** | Convert schemas & enrich | `read_*`, `validate_schema_*`, `map_*`, `normalize_*`, `write_*` | `enrich_*`, `infer_*` | Read → validate → map/normalize → batch enrich → write |
 
-**Fix:** Expose primitives at the lowest useful level of abstraction. High-level helpers
-are aliases for common combinations, not the only options.
+---
 
-### Failure 2: Prompt Pollution (Prompts Mixed into Logic)
-LLM prompts are buried inside functions or dynamically assembled from string fragments
-in the function body. This makes them invisible to users of the SDK and impossible
-to tune without reading implementation code.
+## 6. The Control-Plane LLM's Role
 
-**Fix:** Every LLM sub-call function owns exactly ONE `_PROMPT_*` constant at module
-level. Prompts are templates with explicit `{variable}` placeholders, never f-strings
-constructed dynamically inside function bodies.
+The control-plane LLM relies on `SKILL.md` to know:
+1. **What primitives exist** (complete function tables with exact types)
+2. **How to compose them** (2–3 runnable end-to-end patterns first)
+3. **How to persist and resume state** (`TaskState`, `run_task_loop`, `resume_task_loop`)
 
-### Failure 3: Implicit State (REPL-style Accumulation)
-State grows implicitly as variables accumulate across turns. Long trajectories become
-unpredictable as the namespace gets cluttered with partially-processed data.
+Clear `verb_noun` names, complete type hints, and concise docstrings make the SDK self-describing without trial-and-error runs.
 
-**Fix:** Use explicit `TaskState` dataclasses with typed fields. Persist via
-`save_state`. State transitions must be declared and logged, not implied.
+---
 
-### Failure 4: Monolithic `llm.py` (One Giant Prompt)
-The SDK has one `llm.do_everything(task_description)` function that hands the whole
-task to a model in a single prompt. This defeats the purpose of TaC.
+## 7. Failure Modes to Avoid
 
-**Fix:** Each LLM function does ONE thing. "Extract entities", "Classify sentiment",
-"Generate a color token" are each separate functions with separate focused prompts.
-
-### Failure 5: Missing Batch Variants
-The SDK has `classify_item()` but not `classify_many()`. Processing 100 items requires
-100 serial LLM calls instead of 100 parallel calls.
-
-**Fix:** Every LLM operation must have a `*_many` batch variant using
-`ThreadPoolExecutor` for immediate parallelism.
-
-### Failure 6: Opaque Consumer SKILL.md
-The consumer `SKILL.md` is just a function reference (docstrings pasted in). There are
-no examples, no orchestration patterns, no guidance on when to use what.
-
-**Fix:** The SKILL.md leads with 2–3 complete runnable code examples. Function tables
-come after. The model learns by seeing patterns before studying a reference.
+1. **Coarse SDK (`do_everything()`):** Gives the control-plane LLM nothing to compose. Expose atomic primitives first.
+2. **Prompt pollution:** Building prompts inline via f-strings hides them from inspection and evaluation. Keep one `_PROMPT_*` constant per LLM function at module level.
+3. **Implicit REPL state:** Accumulating hidden globals degrades long runs. Use typed `TaskState` + atomic JSON checkpoints.
+4. **Missing `*_many` batch variants:** Forces serial loops over 100 items instead of concurrent execution with graceful per-item failure handling.
+5. **Colliding `sdk` package name:** Naming every generated package `sdk` breaks multi-SDK environments. Always namespace as `<task_name>_sdk`.
+6. **Unsandboxed execution / raw secrets in sandbox:** Turns indirect prompt injection into host compromise or credential exfiltration.

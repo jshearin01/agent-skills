@@ -243,3 +243,13 @@ Phases 1–5:
   the AI feel magical instead of exhausting to prompt?
 - **Determinism vs. Magic**: Which parts of the workflow MUST be deterministic
   code/rules even in an AI-native product?
+- **Unit Economics & Token Guardrails**: What is the acceptable per-task
+  inference/tool-call cost ceiling, and where must we trade frontier-model
+  intelligence for faster/cheaper models, caching, or deterministic steps so
+  power users don't blow up gross margin?
+- **Eval Quality Bars**: What concrete accuracy, latency, and failure-rate
+  thresholds on a real-world eval suite block a prompt/model change from
+  shipping (not just vibes on 3 demo inputs)?
+- **Async & Background Agent UX**: When tasks take minutes or run autonomously
+  in the background, how do users delegate intent, monitor progress without
+  babysitting, review diffs/artifacts, and interrupt or roll back cleanly?
