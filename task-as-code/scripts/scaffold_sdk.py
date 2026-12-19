@@ -3,32 +3,35 @@
 Scaffold a Task as Code (TaC) SDK folder structure.
 
 Usage:
-    python scaffold_sdk.py <task-name> [output-dir]
+    python3 scaffold_sdk.py <task-name> [output-dir] [--package <pkg_name>]
 
 Examples:
-    python scaffold_sdk.py design-system
-    python scaffold_sdk.py web-research ./my-sdks/
-    python scaffold_sdk.py code-review /tmp/
+    python3 scaffold_sdk.py design-system
+    python3 scaffold_sdk.py web-research ./my-sdks/
+    python3 scaffold_sdk.py code-review /tmp/ --package code_review_sdk
 
 Creates:
     <task-name>-sdk/
-    ├── SKILL.md              (placeholder — generate with gen_consumer_skill.py after implementation)
-    ├── sdk/
+    ├── SKILL.md                  (placeholder — generate with gen_consumer_skill.py)
+    ├── pyproject.toml            (modern packaging for uv / pip)
+    ├── requirements.txt          (direct dependency pins)
+    ├── <task_name>_sdk/          (non-colliding Python package namespace)
     │   ├── __init__.py
-    │   ├── core.py           (atomic deterministic primitives — implement these)
-    │   ├── llm.py            (LLM-powered operations with embedded prompts — implement these)
-    │   ├── orchestrate.py    (TaskState + agentic loop — pre-implemented, domain-agnostic)
-    │   └── utils.py          (call_llm, parse_json_robust, retry, batch — pre-implemented)
+    │   ├── core.py               (deterministic primitives)
+    │   ├── llm.py                (LLM-powered ops + _PROMPT_* constants)
+    │   ├── orchestrate.py        (TaskState + atomic persistence + agentic loop)
+    │   └── utils.py              (call_llm, parse_json_robust, retry, batch, dedupe_by)
     ├── examples/
     │   ├── simple_usage.py
     │   └── agentic_usage.py
-    ├── prompts/
-    │   └── system.md
-    └── requirements.txt
+    └── prompts/
+        └── system.md
 """
 
 from __future__ import annotations
 
+import argparse
+import re
 import sys
 import textwrap
 from pathlib import Path
@@ -38,40 +41,67 @@ from pathlib import Path
 # Main
 # ---------------------------------------------------------------------------
 
-def scaffold(task_name: str, output_dir: Path | None = None) -> Path:
+def _normalize_task_name(raw_name: str) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", raw_name.strip().lower().replace("_", "-")).strip("-")
+    if not slug:
+        raise ValueError(f"Invalid task name: {raw_name!r}")
+    return slug
+
+
+def _default_package_name(task_name: str) -> str:
+    pkg = task_name.replace("-", "_")
+    if not pkg.endswith("_sdk"):
+        pkg = f"{pkg}_sdk"
+    if pkg[0].isdigit():
+        pkg = f"tac_{pkg}"
+    return pkg
+
+
+def scaffold(
+    task_name: str,
+    output_dir: Path | None = None,
+    package_name: str | None = None,
+) -> Path:
     """Create the SDK folder structure for a given task name.
 
     Args:
         task_name: Kebab-case task name (e.g., "design-system").
         output_dir: Parent directory for the SDK folder (default: cwd).
+        package_name: Optional Python package name (default: "<task_name>_sdk").
 
     Returns:
         Path to the created SDK directory.
     """
+    slug = _normalize_task_name(task_name)
+    pkg = package_name or _default_package_name(slug)
+    if not pkg.isidentifier():
+        raise ValueError(f"Package name {pkg!r} is not a valid Python identifier.")
+
     if output_dir is None:
         output_dir = Path.cwd()
 
-    sdk_dir = output_dir / f"{task_name}-sdk"
+    sdk_dir = output_dir / f"{slug}-sdk"
     if sdk_dir.exists():
         print(f"Error: {sdk_dir} already exists.", file=sys.stderr)
         sys.exit(1)
 
     sdk_dir.mkdir(parents=True)
-    (sdk_dir / "sdk").mkdir()
+    (sdk_dir / pkg).mkdir()
     (sdk_dir / "examples").mkdir()
     (sdk_dir / "prompts").mkdir()
 
     files = {
-        sdk_dir / "SKILL.md": _skill_md_placeholder(task_name),
+        sdk_dir / "SKILL.md": _skill_md_placeholder(slug),
+        sdk_dir / "pyproject.toml": _pyproject_toml(slug, pkg),
         sdk_dir / "requirements.txt": _requirements(),
-        sdk_dir / "sdk" / "__init__.py": _init_py(task_name),
-        sdk_dir / "sdk" / "core.py": _core_py(task_name),
-        sdk_dir / "sdk" / "llm.py": _llm_py(task_name),
-        sdk_dir / "sdk" / "orchestrate.py": _orchestrate_py(task_name),
-        sdk_dir / "sdk" / "utils.py": _utils_py(),
-        sdk_dir / "examples" / "simple_usage.py": _simple_usage(task_name),
-        sdk_dir / "examples" / "agentic_usage.py": _agentic_usage(task_name),
-        sdk_dir / "prompts" / "system.md": _system_md(task_name),
+        sdk_dir / pkg / "__init__.py": _init_py(slug, pkg),
+        sdk_dir / pkg / "core.py": _core_py(slug),
+        sdk_dir / pkg / "llm.py": _llm_py(slug),
+        sdk_dir / pkg / "orchestrate.py": _orchestrate_py(slug),
+        sdk_dir / pkg / "utils.py": _utils_py(),
+        sdk_dir / "examples" / "simple_usage.py": _simple_usage(slug, pkg),
+        sdk_dir / "examples" / "agentic_usage.py": _agentic_usage(slug, pkg),
+        sdk_dir / "prompts" / "system.md": _system_md(slug, pkg),
     }
 
     for path, content in files.items():
@@ -94,27 +124,59 @@ def _skill_md_placeholder(name: str) -> str:
         # {_title(name)} SDK
 
         > **TODO:** Generate this file after implementing the SDK modules:
-        > `python scripts/gen_consumer_skill.py {name}-sdk/`
+        > `python3 scripts/gen_consumer_skill.py {name}-sdk/`
+        """
+
+
+def _pyproject_toml(name: str, pkg: str) -> str:
+    return f"""\
+        [build-system]
+        requires = ["hatchling>=1.25.0"]
+        build-backend = "hatchling.build"
+
+        [project]
+        name = "{name}-sdk"
+        version = "0.1.0"
+        description = "{_title(name)} Task-as-Code Python SDK"
+        requires-python = ">=3.10"
+        dependencies = [
+            "pydantic>=2.10.0",
+        ]
+
+        [project.optional-dependencies]
+        anthropic = ["anthropic>=0.49.0"]
+        openai = ["openai>=1.70.0"]
+        gemini = ["google-genai>=1.0.0"]
+        all = [
+            "anthropic>=0.49.0",
+            "openai>=1.70.0",
+            "google-genai>=1.0.0",
+        ]
+        dev = ["pytest>=8.0.0"]
+
+        [tool.hatch.build.targets.wheel]
+        packages = ["{pkg}"]
         """
 
 
 def _requirements() -> str:
     return """\
-        anthropic>=0.40.0
-        # openai>=1.0.0  # Uncomment if using OpenAI instead of Anthropic
+        pydantic>=2.10.0
+        anthropic>=0.49.0
+        # openai>=1.70.0         # Uncomment if using OpenAI Responses API or OpenAI-compatible base_url
+        # google-genai>=1.0.0    # Uncomment if using Google Gemini
         # Add domain-specific dependencies below:
-        # requests>=2.31.0
-        # beautifulsoup4>=4.12.0
+        # httpx>=0.28.0
         """
 
 
-def _init_py(name: str) -> str:
+def _init_py(name: str, pkg: str) -> str:
     return f'''\
         """
         {_title(name)} SDK — Task as Code (TaC) package.
 
         Usage:
-            from sdk import core, llm, orchestrate, utils
+            from {pkg} import core, llm, orchestrate, utils
 
         See SKILL.md for orchestration patterns and examples.
         """
@@ -132,24 +194,29 @@ def _core_py(name: str) -> str:
         {_title(name)} SDK — Atomic deterministic primitives.
 
         Rules:
-          - No LLM calls in this module
-          - Every function: typed, docstring'd with Args/Returns/Example
-          - Functions are idempotent where possible
+          - Deterministic operations only (zero LLM calls)
+          - Every function: full type hints + docstring with Args/Returns/Example
+          - External I/O functions must accept an explicit `timeout` parameter
           - Raise descriptive exceptions, never silently fail
 
-        TODO: Replace the placeholder functions below with domain-specific
-        primitives following the naming convention: verb_noun(params) -> typed_result
+        TODO: Replace placeholder functions with domain-specific primitives
+        following the naming convention: verb_noun(params) -> typed_result
         """
 
         from __future__ import annotations
 
         from typing import Any
 
+        from .utils import dedupe_by
+
+        __all__ = ["fetch_items", "filter_items", "dedupe_by", "score_items"]
+
 
         def fetch_items(
             source: str,
             limit: int = 10,
             filters: dict[str, str] | None = None,
+            timeout: float = 30.0,
         ) -> list[dict[str, Any]]:
             """Fetch items from source with optional filtering.
 
@@ -157,6 +224,7 @@ def _core_py(name: str) -> str:
                 source: URL or identifier for the data source.
                 limit: Maximum number of items to return.
                 filters: Optional key-value filters to apply.
+                timeout: Network/I/O timeout in seconds.
 
             Returns:
                 List of item dicts with at minimum {{"id", "content"}} keys.
@@ -189,29 +257,6 @@ def _core_py(name: str) -> str:
             ]
 
 
-        def dedupe_by(items: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
-            """Remove duplicate items by a field key (first occurrence kept).
-
-            Args:
-                items: List of item dicts.
-                key: Field name to use as deduplication key.
-
-            Returns:
-                List with duplicates removed.
-
-            Example:
-                unique = dedupe_by(items, "url")
-            """
-            seen: set = set()
-            result = []
-            for item in items:
-                val = item.get(key)
-                if val not in seen:
-                    seen.add(val)
-                    result.append(item)
-            return result
-
-
         def score_items(
             items: list[dict[str, Any]],
             score_field: str = "score",
@@ -240,10 +285,10 @@ def _llm_py(name: str) -> str:
         {_title(name)} SDK — LLM-powered operations.
 
         Rules:
-          - Each function has ONE _PROMPT_* constant at module level
+          - Each LLM-calling function owns ONE _PROMPT_* constant at module level
           - Prompts are templates with {{variable}} placeholders, never f-strings in bodies
-          - Returns typed dataclass results, never raw strings
-          - Every operation has a _many() batch variant
+          - Returns typed dataclass or Pydantic v2 results (or None on failure)
+          - Every single-item LLM operation has a resilient _many() batch variant
 
         TODO: Replace placeholder functions with domain-specific LLM operations.
         """
@@ -252,23 +297,24 @@ def _llm_py(name: str) -> str:
 
         from concurrent.futures import ThreadPoolExecutor
         from dataclasses import dataclass
+        import json
         from typing import Any
 
         from .utils import call_llm, parse_json_robust
 
 
         # ---------------------------------------------------------------------------
-        # Prompts — ONE constant per function, at module level
+        # Prompts — ONE constant per LLM-calling function, at module level
         # ---------------------------------------------------------------------------
 
-        _PROMPT_CLASSIFY = """\
+        _PROMPT_CLASSIFY = """\\
         Classify the item into exactly one of these categories: {{categories}}.
-        Return JSON only (no markdown): {{"category": "<choice>", "confidence": <0.0-1.0>, "reason": "<one sentence>"}}
-        Return {{"category": "unknown", "confidence": 0.0, "reason": "cannot classify"}} if unsure.
+        Return JSON only (no markdown): {{{{"category": "<choice>", "confidence": <0.0-1.0>, "reason": "<one sentence>"}}}}
+        Return {{{{"category": "unknown", "confidence": 0.0, "reason": "cannot classify"}}}} if unsure.
         Item: {{item}}"""
 
 
-        _PROMPT_SUMMARIZE = """\
+        _PROMPT_SUMMARIZE = """\\
         Summarize the following items into a single concise paragraph (2-4 sentences).
         Focus on patterns, key findings, and actionable insights.
         Items (JSON): {{items_json}}"""
@@ -306,7 +352,6 @@ def _llm_py(name: str) -> str:
 
             Example:
                 result = classify_item("Revenue grew 20%", ["positive", "negative", "neutral"])
-                # ClassifyResult(category="positive", confidence=0.95, reason="...")
             """
             prompt = _PROMPT_CLASSIFY.format(
                 categories=", ".join(categories),
@@ -316,15 +361,15 @@ def _llm_py(name: str) -> str:
             if raw is None:
                 return None
             data = parse_json_robust(raw)
-            if not data or not isinstance(data, dict):
+            if not isinstance(data, dict):
                 return None
             try:
                 return ClassifyResult(
-                    category=data["category"],
+                    category=str(data["category"]),
                     confidence=float(data["confidence"]),
-                    reason=data["reason"],
+                    reason=str(data["reason"]),
                 )
-            except (KeyError, ValueError):
+            except (KeyError, ValueError, TypeError):
                 return None
 
 
@@ -334,7 +379,7 @@ def _llm_py(name: str) -> str:
             concurrency: int = 8,
             client: Any = None,
         ) -> list[ClassifyResult | None]:
-            """Batch-classify items using thread-pool concurrency.
+            """Batch-classify items using thread-pool concurrency with graceful degradation.
 
             Args:
                 items: List of texts to classify.
@@ -343,17 +388,22 @@ def _llm_py(name: str) -> str:
                 client: Optional LLM client (uses default if None).
 
             Returns:
-                List of ClassifyResult (or None for failures), same order as input.
+                List of ClassifyResult (or None for failed items), preserving input order.
 
             Example:
                 results = classify_many(texts, ["positive", "negative"])
-                # list[ClassifyResult | None], same length as texts
             """
-            with ThreadPoolExecutor(max_workers=concurrency) as pool:
-                futures = [
-                    pool.submit(classify_item, item, categories, client)
-                    for item in items
-                ]
+            if not items:
+                return []
+
+            def _safe_classify(text: str) -> ClassifyResult | None:
+                try:
+                    return classify_item(text, categories, client=client)
+                except Exception:
+                    return None
+
+            with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+                futures = [pool.submit(_safe_classify, item) for item in items]
                 return [f.result() for f in futures]
 
 
@@ -373,9 +423,8 @@ def _llm_py(name: str) -> str:
             Example:
                 summary = summarize_items(results[:20])
             """
-            import json as _json
             prompt = _PROMPT_SUMMARIZE.format(
-                items_json=_json.dumps(items[:50], ensure_ascii=False),
+                items_json=json.dumps(items[:50], ensure_ascii=False),
             )
             return call_llm(prompt, client=client)
         '''
@@ -386,11 +435,8 @@ def _orchestrate_py(name: str) -> str:
         """
         {_title(name)} SDK — Agentic orchestration layer.
 
-        Provides TaskState, filesystem-based state persistence, and run_task_loop
-        for multi-turn agentic workflows with recovery support.
-
-        This module is domain-agnostic — use as-is or extend TaskState.metadata
-        for domain-specific extra fields.
+        Provides TaskState, atomic filesystem-based state persistence, and
+        run_task_loop / resume_task_loop for multi-turn agentic workflows.
         """
 
         from __future__ import annotations
@@ -413,20 +459,7 @@ def _orchestrate_py(name: str) -> str:
 
         @dataclass
         class TaskState:
-            """Serializable state for a multi-turn TaC task.
-
-            Fields:
-                task_id: UUID4 identifier for this task run.
-                goal: Natural language description of the task goal.
-                domain: SDK domain name (auto-set to DOMAIN_NAME).
-                turn: Current turn number (0-indexed, incremented after each executor call).
-                status: "running" | "completed" | "incomplete" | "failed"
-                results: Accumulated output; extend with dicts each turn.
-                visited: Processed identifiers; append to avoid reprocessing.
-                metadata: Arbitrary domain-specific extras; all values must be JSON-serializable.
-                created_at: ISO 8601 UTC timestamp of task creation.
-                updated_at: ISO 8601 UTC timestamp of last state save.
-            """
+            """Serializable state for a multi-turn TaC task."""
             task_id: str
             goal: str
             domain: str = DOMAIN_NAME
@@ -440,9 +473,7 @@ def _orchestrate_py(name: str) -> str:
 
 
         def save_state(state: TaskState, state_dir: Path) -> Path:
-            """Persist TaskState to filesystem atomically.
-
-            Uses write-to-temp-then-rename for atomic writes on POSIX systems.
+            """Persist TaskState to filesystem atomically across POSIX and Windows.
 
             Args:
                 state: TaskState to persist.
@@ -460,7 +491,7 @@ def _orchestrate_py(name: str) -> str:
                 json.dumps(dataclasses.asdict(state), indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
-            tmp_file.rename(state_file)
+            tmp_file.replace(state_file)
             return state_file
 
 
@@ -508,31 +539,15 @@ def _orchestrate_py(name: str) -> str:
         ) -> TaskState:
             """Run an agentic task loop until the goal is met or max_turns is reached.
 
-            Creates a new TaskState and persists it after every turn.
-
             Args:
                 goal: Natural language description of what to achieve.
-                executor_fn: Callable(TaskState) -> TaskState. Called each turn.
-                             Should update state.results and state.visited.
-                goal_met_fn: Callable(TaskState) -> bool. Returns True when done.
+                executor_fn: Callable(TaskState) -> TaskState executed each turn.
+                goal_met_fn: Callable(TaskState) -> bool returning True when done.
                 max_turns: Maximum number of turns before stopping with "incomplete".
                 state_dir: Root directory for persisting task state.
 
             Returns:
                 Final TaskState with status "completed" or "incomplete".
-
-            Example:
-                def executor(state):
-                    items = core.fetch_items("source", limit=5)
-                    state.results.extend(items)
-                    return state
-
-                final = run_task_loop(
-                    goal="collect 20 items",
-                    executor_fn=executor,
-                    goal_met_fn=lambda s: len(s.results) >= 20,
-                )
-                print(f"Done: {{len(final.results)}} in {{final.turn}} turns")
             """
             state = TaskState(task_id=str(uuid.uuid4()), goal=goal)
 
@@ -559,7 +574,7 @@ def _orchestrate_py(name: str) -> str:
             """Resume an interrupted task loop from saved state.
 
             Args:
-                task_id: ID of the task to resume (from a previous run's state.task_id).
+                task_id: ID of the task to resume.
                 executor_fn: Same executor function used in the original run.
                 goal_met_fn: Same goal predicate used in the original run.
                 max_additional_turns: Number of additional turns to allow.
@@ -567,16 +582,6 @@ def _orchestrate_py(name: str) -> str:
 
             Returns:
                 Updated TaskState after resuming.
-
-            Raises:
-                ValueError: If task_id is not found in state_dir.
-
-            Example:
-                final = resume_task_loop(
-                    task_id="abc-123-...",
-                    executor_fn=executor,
-                    goal_met_fn=lambda s: len(s.results) >= 50,
-                )
             """
             state = load_state(state_dir, task_id)
             if state is None:
@@ -606,8 +611,9 @@ def _utils_py() -> str:
         """
         Task as Code (TaC) — Shared utilities.
 
-        Provider-agnostic LLM caller, robust JSON parsing, retry, and collection helpers.
-        All utilities are standalone (no dependencies on other SDK modules).
+        Provider-agnostic LLM caller (Anthropic, OpenAI Responses API + compatible
+        base_url, Google Gemini), robust JSON parsing, retry, and collection helpers.
+        All utilities are standalone (zero dependencies on other SDK modules).
         """
 
         from __future__ import annotations
@@ -623,15 +629,28 @@ def _utils_py() -> str:
 
 
         # ---------------------------------------------------------------------------
-        # LLM Configuration
+        # LLM Configuration (configurable via environment variables)
         # ---------------------------------------------------------------------------
 
-        DEFAULT_MODEL_ANTHROPIC = "claude-sonnet-4-20250514"
-        DEFAULT_MODEL_OPENAI = "gpt-4o"
+        DEFAULT_MODEL_ANTHROPIC = os.environ.get("TAC_ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        DEFAULT_MODEL_OPENAI = os.environ.get("TAC_OPENAI_MODEL", "gpt-5-mini")
+        DEFAULT_MODEL_GEMINI = os.environ.get("TAC_GEMINI_MODEL", "gemini-2.5-flash")
 
 
         class LLMConfigError(RuntimeError):
             """Raised when no LLM API key is configured or client type is unsupported."""
+
+
+        def _extract_anthropic_text(resp: Any) -> str | None:
+            """Extract text blocks from an Anthropic response, skipping ThinkingBlock items."""
+            parts: list[str] = []
+            for block in getattr(resp, "content", []) or []:
+                block_type = getattr(block, "type", None)
+                if block_type == "text" or (block_type is None and hasattr(block, "text")):
+                    text = getattr(block, "text", None)
+                    if isinstance(text, str):
+                        parts.append(text)
+            return "\\n".join(parts) if parts else None
 
 
         def call_llm(
@@ -639,59 +658,82 @@ def _utils_py() -> str:
             model: str | None = None,
             client: Any = None,
             max_tokens: int = 1024,
-            temperature: float = 0.0,
+            temperature: float | None = None,
             system: str | None = None,
         ) -> str | None:
             """Call an LLM with a prompt, auto-detecting provider from environment variables.
 
             Provider detection order:
               1. Use `client` if provided
-              2. ANTHROPIC_API_KEY → anthropic.Anthropic()
-              3. OPENAI_API_KEY → openai.OpenAI()
+              2. ANTHROPIC_API_KEY -> anthropic.Anthropic()
+              3. OPENAI_API_KEY / OPENAI_BASE_URL -> openai.OpenAI() (Responses API)
+              4. GEMINI_API_KEY / GOOGLE_API_KEY -> google.genai.Client()
+
+            Model resolution order:
+              `model` arg -> TAC_MODEL env var -> provider-specific default.
 
             Args:
                 prompt: User message content.
-                model: Model identifier. Defaults to provider-appropriate default.
+                model: Model identifier override.
                 client: Pre-initialized LLM client (overrides env detection).
-                max_tokens: Maximum tokens in the response.
-                temperature: Sampling temperature (0.0 = deterministic).
-                system: Optional system prompt.
+                max_tokens: Maximum output tokens in the response.
+                temperature: Optional sampling temperature (omit for reasoning models).
+                system: Optional system / developer instruction prompt.
 
             Returns:
-                Response text string, or None on any failure.
+                Response text string, or None on transient runtime failure.
 
             Raises:
-                LLMConfigError: If no API key is found and no client is provided.
+                LLMConfigError: If no API key is configured or client type is unsupported.
             """
             if client is None:
                 client = _get_default_client()
+
+            resolved_model = model or os.environ.get("TAC_MODEL")
 
             try:
                 module = type(client).__module__.split(".")[0]
 
                 if module == "anthropic":
                     kwargs: dict[str, Any] = {
-                        "model": model or DEFAULT_MODEL_ANTHROPIC,
+                        "model": resolved_model or DEFAULT_MODEL_ANTHROPIC,
                         "max_tokens": max_tokens,
                         "messages": [{"role": "user", "content": prompt}],
                     }
                     if system:
                         kwargs["system"] = system
+                    if temperature is not None:
+                        kwargs["temperature"] = temperature
                     resp = client.messages.create(**kwargs)
-                    return resp.content[0].text
+                    return _extract_anthropic_text(resp)
 
                 elif module == "openai":
-                    messages: list[dict] = []
+                    kwargs = {
+                        "model": resolved_model or DEFAULT_MODEL_OPENAI,
+                        "input": prompt,
+                        "max_output_tokens": max_tokens,
+                    }
                     if system:
-                        messages.append({"role": "system", "content": system})
-                    messages.append({"role": "user", "content": prompt})
-                    resp = client.chat.completions.create(
-                        model=model or DEFAULT_MODEL_OPENAI,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
+                        kwargs["instructions"] = system
+                    if temperature is not None:
+                        kwargs["temperature"] = temperature
+                    resp = client.responses.create(**kwargs)
+                    return getattr(resp, "output_text", None)
+
+                elif module == "google":
+                    from google.genai import types
+
+                    cfg_kwargs: dict[str, Any] = {"max_output_tokens": max_tokens}
+                    if system:
+                        cfg_kwargs["system_instruction"] = system
+                    if temperature is not None:
+                        cfg_kwargs["temperature"] = temperature
+                    resp = client.models.generate_content(
+                        model=resolved_model or DEFAULT_MODEL_GEMINI,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(**cfg_kwargs),
                     )
-                    return resp.choices[0].message.content
+                    return getattr(resp, "text", None)
 
                 else:
                     raise LLMConfigError(f"Unsupported client type: {type(client).__name__}")
@@ -709,24 +751,36 @@ def _utils_py() -> str:
                 try:
                     import anthropic
                     return anthropic.Anthropic()
-                except ImportError:
+                except ImportError as exc:
                     raise LLMConfigError(
                         "ANTHROPIC_API_KEY is set but 'anthropic' is not installed. "
                         "Run: pip install anthropic"
-                    )
+                    ) from exc
 
-            if os.environ.get("OPENAI_API_KEY"):
+            if os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENAI_BASE_URL"):
                 try:
                     import openai
-                    return openai.OpenAI()
-                except ImportError:
+                    base_url = os.environ.get("OPENAI_BASE_URL")
+                    return openai.OpenAI(base_url=base_url) if base_url else openai.OpenAI()
+                except ImportError as exc:
                     raise LLMConfigError(
-                        "OPENAI_API_KEY is set but 'openai' is not installed. "
+                        "OPENAI_API_KEY/OPENAI_BASE_URL is set but 'openai' is not installed. "
                         "Run: pip install openai"
-                    )
+                    ) from exc
+
+            if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+                try:
+                    from google import genai
+                    return genai.Client()
+                except ImportError as exc:
+                    raise LLMConfigError(
+                        "GEMINI_API_KEY is set but 'google-genai' is not installed. "
+                        "Run: pip install google-genai"
+                    ) from exc
 
             raise LLMConfigError(
-                "No LLM API key found. Set ANTHROPIC_API_KEY or OPENAI_API_KEY environment variables."
+                "No LLM API key found. Set ANTHROPIC_API_KEY, OPENAI_API_KEY "
+                "(or OPENAI_BASE_URL), or GEMINI_API_KEY."
             )
 
 
@@ -735,29 +789,28 @@ def _utils_py() -> str:
         # ---------------------------------------------------------------------------
 
         def parse_json_robust(text: str | None) -> dict | list | None:
-            """Parse JSON from LLM output robustly — handles markdown fences and stray text.
+            """Parse JSON object or array from LLM output robustly.
 
             Attempts in order:
               1. Direct json.loads()
-              2. Strip ``` or ```json fences
-              3. Find first JSON object {} or array [] in text
+              2. Strip ```json or ``` fences
+              3. Decode starting from the earliest valid '{' or '[' in text so arrays
+                 of objects (e.g. '[{"a": 1}]') parse as list, not dict.
 
             Args:
                 text: Raw LLM output string.
 
             Returns:
                 Parsed Python dict or list, or None if all attempts fail.
-
-            Example:
-                data = parse_json_robust(\'\'\'```json\\n{"key": "value"}\\n```\'\'\')
-                # {"key": "value"}
             """
             if not text:
                 return None
 
             # Attempt 1: direct parse
             try:
-                return json.loads(text)
+                parsed = json.loads(text)
+                if isinstance(parsed, (dict, list)):
+                    return parsed
             except json.JSONDecodeError:
                 pass
 
@@ -769,19 +822,24 @@ def _utils_py() -> str:
                     if inner.endswith("```"):
                         inner = inner[:-3]
                     try:
-                        return json.loads(inner.strip())
+                        parsed = json.loads(inner.strip())
+                        if isinstance(parsed, (dict, list)):
+                            return parsed
                     except json.JSONDecodeError:
                         pass
 
-            # Attempt 3: find JSON object or array in text
-            for start_ch, end_ch in (("{", "}"), ("[", "]")):
-                s = text.find(start_ch)
-                e = text.rfind(end_ch)
-                if s != -1 and e > s:
-                    try:
-                        return json.loads(text[s:e + 1])
-                    except json.JSONDecodeError:
-                        pass
+            # Attempt 3: raw_decode starting at earliest '{' or '[' candidate positions
+            decoder = json.JSONDecoder()
+            candidates = [
+                idx for idx, ch in enumerate(text) if ch in ("{", "[")
+            ]
+            for idx in candidates:
+                try:
+                    parsed, _ = decoder.raw_decode(text, idx)
+                    if isinstance(parsed, (dict, list)):
+                        return parsed
+                except json.JSONDecodeError:
+                    continue
 
             return None
 
@@ -795,18 +853,19 @@ def _utils_py() -> str:
 
             Args:
                 fn: Zero-argument callable to retry.
-                attempts: Maximum number of attempts (including the first).
+                attempts: Maximum number of attempts (must be >= 1).
                 base_delay: Base delay in seconds; doubles each attempt with jitter.
 
             Returns:
                 Return value of fn() on success.
 
             Raises:
-                Last raised exception if all attempts fail.
-
-            Example:
-                result = retry(lambda: fetch_items("url"), attempts=3, base_delay=0.5)
+                ValueError: If attempts < 1.
+                Exception: Last raised exception if all attempts fail.
             """
+            if attempts < 1:
+                raise ValueError(f"attempts must be >= 1, got {attempts}")
+
             last_exc: Exception | None = None
             for attempt in range(attempts):
                 try:
@@ -816,7 +875,8 @@ def _utils_py() -> str:
                     if attempt < attempts - 1:
                         delay = base_delay * (2 ** attempt) + random.uniform(0, base_delay)
                         time.sleep(delay)
-            raise last_exc  # type: ignore[misc]
+            assert last_exc is not None
+            raise last_exc
 
 
         # ---------------------------------------------------------------------------
@@ -828,20 +888,18 @@ def _utils_py() -> str:
 
             Args:
                 items: List to partition into batches.
-                size: Maximum items per batch.
+                size: Maximum items per batch (must be >= 1).
 
             Yields:
                 Lists of at most `size` items.
-
-            Example:
-                for chunk in batch(list(range(25)), 10):
-                    print(len(chunk))  # 10, 10, 5
             """
+            if size < 1:
+                raise ValueError(f"size must be >= 1, got {size}")
             for i in range(0, len(items), size):
                 yield items[i:i + size]
 
 
-        def dedupe_by(items: list[dict], key: str) -> list[dict]:
+        def dedupe_by(items: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
             """Deduplicate a list of dicts by a field key, keeping first occurrence.
 
             Args:
@@ -850,12 +908,9 @@ def _utils_py() -> str:
 
             Returns:
                 List with duplicate-key items removed.
-
-            Example:
-                unique = dedupe_by(results, "url")
             """
-            seen: set = set()
-            result = []
+            seen: set[Any] = set()
+            result: list[dict[str, Any]] = []
             for item in items:
                 val = item.get(key)
                 if val not in seen:
@@ -872,44 +927,37 @@ def _utils_py() -> str:
 
             Returns:
                 Single flat list combining all inner items.
-
-            Example:
-                flatten([[1, 2], [3, 4], [5]]) → [1, 2, 3, 4, 5]
             """
             return [item for sublist in list_of_lists for item in sublist]
         '''
 
 
-def _simple_usage(name: str) -> str:
+def _simple_usage(name: str, pkg: str) -> str:
     title = _title(name)
     return f'''\
         """
         {title} SDK — Simple stateless usage example.
 
         Demonstrates single-turn use of core and llm primitives.
-        Run: ANTHROPIC_API_KEY=<key> python examples/simple_usage.py
+        Run: ANTHROPIC_API_KEY=<key> python3 examples/simple_usage.py
         """
 
         from __future__ import annotations
+
         import sys
         from pathlib import Path
 
         # Add parent dir to path for direct script execution
         sys.path.insert(0, str(Path(__file__).parent.parent))
 
-        from sdk import core, llm
+        from {pkg} import core, llm
 
 
         def main() -> None:
-            print(f"=== {title} SDK — Simple Usage ===\\n")
+            print("=== {title} SDK — Simple Usage ===\\n")
 
-            # TODO: Replace with real domain logic.
-            # This example shows the pattern; adapt to your domain.
-
-            # Step 1: Fetch raw items
-            print("Step 1: Fetching items (replace with real source)...")
-            # items = core.fetch_items("your-source-url", limit=20)
-            # Placeholder for demonstration:
+            # Step 1: Fetch raw items (replace with real domain source)
+            print("Step 1: Fetching items...")
             items = [
                 {{"id": "1", "content": "This quarter revenue increased significantly"}},
                 {{"id": "2", "content": "Product launch was delayed due to supply chain"}},
@@ -918,11 +966,12 @@ def _simple_usage(name: str) -> str:
             print(f"  Fetched {{len(items)}} items")
 
             # Step 2: Deduplicate
+            print("\\nStep 2: Deduplicating items...")
             items = core.dedupe_by(items, key="id")
             print(f"  {{len(items)}} items after deduplication")
 
             # Step 3: LLM-powered classification
-            print("\\nStep 2: Classifying items with LLM...")
+            print("\\nStep 3: Classifying items with LLM...")
             results = llm.classify_many(
                 [item["content"] for item in items],
                 categories=["positive", "negative", "neutral"],
@@ -930,7 +979,7 @@ def _simple_usage(name: str) -> str:
             )
 
             # Step 4: Display results
-            print("\\nResults:")
+            print("\\nStep 4: Results:")
             for item, result in zip(items, results):
                 if result:
                     print(f"  [{{result.category:8s}}] {{result.confidence:.2f}} — {{item['content'][:50]}}")
@@ -945,41 +994,33 @@ def _simple_usage(name: str) -> str:
         '''
 
 
-def _agentic_usage(name: str) -> str:
+def _agentic_usage(name: str, pkg: str) -> str:
     title = _title(name)
     return f'''\
         """
         {title} SDK — Multi-turn agentic usage example.
 
-        Demonstrates multi-turn orchestration with state persistence and resume capability.
-        Run: ANTHROPIC_API_KEY=<key> python examples/agentic_usage.py
+        Demonstrates multi-turn orchestration with atomic state persistence and resume.
+        Run: python3 examples/agentic_usage.py
         """
 
         from __future__ import annotations
+
         import sys
         from pathlib import Path
 
         sys.path.insert(0, str(Path(__file__).parent.parent))
 
-        from sdk import core, orchestrate
+        from {pkg} import orchestrate
 
 
         GOAL = "Collect 5 example items across multiple turns"
 
 
         def executor(state: orchestrate.TaskState) -> orchestrate.TaskState:
-            """Execute one turn of the agentic loop.
-
-            Replace with real domain logic:
-            - Fetch new items (using state.visited for dedup)
-            - Process with llm functions
-            - Append results to state.results
-            - Append processed IDs to state.visited
-            """
+            """Execute one turn of the agentic loop."""
             print(f"  Turn {{state.turn}}: collecting items...")
 
-            # Placeholder: simulate collecting 2 items per turn
-            # In production: fetch real items and skip state.visited
             batch_size = 2
             start = state.turn * batch_size
             new_items = [
@@ -1001,7 +1042,7 @@ def _agentic_usage(name: str) -> str:
 
 
         def main() -> None:
-            print(f"=== {title} SDK — Agentic Usage ===\\n")
+            print("=== {title} SDK — Agentic Usage ===\\n")
 
             print(f"Goal: {{GOAL}}")
             print("Starting task loop...\\n")
@@ -1018,13 +1059,12 @@ def _agentic_usage(name: str) -> str:
             print(f"  Task ID: {{final.task_id}}")
             print(f"  State saved to: .tac_state/{{final.task_id}}/")
 
-            # Demonstrate resume capability
-            print(f"\\nTo resume this task if interrupted, call:")
-            print(f"  orchestrate.resume_task_loop(")
+            print("\\nTo resume this task if interrupted, call:")
+            print("  orchestrate.resume_task_loop(")
             print(f"      task_id={{final.task_id!r}},")
-            print(f"      executor_fn=executor,")
-            print(f"      goal_met_fn=goal_met,")
-            print(f"  )")
+            print("      executor_fn=executor,")
+            print("      goal_met_fn=goal_met,")
+            print("  )")
 
 
         if __name__ == "__main__":
@@ -1032,59 +1072,59 @@ def _agentic_usage(name: str) -> str:
         '''
 
 
-def _system_md(name: str) -> str:
+def _system_md(name: str, pkg: str) -> str:
     title = _title(name)
     return f"""\
         # {title} SDK — Control-Plane System Prompt
 
-        You are an AI agent with access to the {name} SDK, a Python library providing
+        You are an AI agent with access to the `{pkg}` Python library providing
         composable primitives for {name.replace('-', ' ')} tasks.
 
         ## How to Use This SDK
 
-        Generate Python code that imports and calls SDK functions. The code executes in
-        an environment where the SDK is installed. Use `print()` to emit intermediate
-        results you want to inspect. Write any additional logic you need directly in Python.
+        Generate Python code that imports and calls `{pkg}` functions inside an isolated
+        sandbox. Use `print()` to emit concise summaries you want to inspect. Write any
+        request-specific glue directly in Python.
 
         ## Available Modules
 
-        - `sdk.core` — Deterministic atomic operations (fetch, filter, dedupe, score, segment)
-        - `sdk.llm` — LLM-powered operations with embedded prompts (classify, extract, generate, summarize)
-        - `sdk.orchestrate` — Multi-turn state management (TaskState, run_task_loop, save/load)
-        - `sdk.utils` — Shared helpers (call_llm, parse_json_robust, retry, batch, flatten)
+        - `{pkg}.core` — Deterministic atomic operations (fetch, filter, dedupe, score)
+        - `{pkg}.llm` — LLM-powered operations with module-level `_PROMPT_*` constants
+        - `{pkg}.orchestrate` — Multi-turn state management (`TaskState`, `run_task_loop`, `resume_task_loop`)
+        - `{pkg}.utils` — Shared helpers (`call_llm`, `parse_json_robust`, `retry`, `batch`, `dedupe_by`, `flatten`)
 
         ## Available Functions
 
-        ### sdk.core
-        <!-- TODO: List domain-specific functions here after implementing core.py -->
-        - `fetch_items(source, limit, filters)` → list[dict]
-        - `filter_items(items, criteria)` → list[dict]
-        - `dedupe_by(items, key)` → list[dict]
-        - `score_items(items, score_field, reverse)` → list[dict]
+        ### `{pkg}.core`
+        <!-- TODO: Update with domain-specific functions after implementing core.py -->
+        - `fetch_items(source, limit, filters, timeout)` -> `list[dict[str, Any]]`
+        - `filter_items(items, criteria)` -> `list[dict[str, Any]]`
+        - `dedupe_by(items, key)` -> `list[dict[str, Any]]`
+        - `score_items(items, score_field, reverse)` -> `list[dict[str, Any]]`
 
-        ### sdk.llm
-        <!-- TODO: List domain-specific functions here after implementing llm.py -->
-        - `classify_item(item, categories, client)` → ClassifyResult | None
-        - `classify_many(items, categories, concurrency, client)` → list[ClassifyResult | None]
-        - `summarize_items(items, client)` → str | None
+        ### `{pkg}.llm`
+        <!-- TODO: Update with domain-specific functions after implementing llm.py -->
+        - `classify_item(item, categories, client)` -> `ClassifyResult | None`
+        - `classify_many(items, categories, concurrency, client)` -> `list[ClassifyResult | None]`
+        - `summarize_items(items, client)` -> `str | None`
 
-        ### sdk.orchestrate
-        - `run_task_loop(goal, executor_fn, goal_met_fn, max_turns, state_dir)` → TaskState
-        - `save_state(state, state_dir)` → Path
-        - `load_state(state_dir, task_id)` → TaskState | None
-        - `resume_task_loop(task_id, executor_fn, goal_met_fn, max_additional_turns)` → TaskState
+        ### `{pkg}.orchestrate`
+        - `run_task_loop(goal, executor_fn, goal_met_fn, max_turns, state_dir)` -> `TaskState`
+        - `save_state(state, state_dir)` -> `Path`
+        - `load_state(state_dir, task_id)` -> `TaskState | None`
+        - `resume_task_loop(task_id, executor_fn, goal_met_fn, max_additional_turns, state_dir)` -> `TaskState`
 
-        ### sdk.utils
-        - `call_llm(prompt, model, client, max_tokens, temperature, system)` → str | None
-        - `parse_json_robust(text)` → dict | list | None
-        - `retry(fn, attempts, base_delay)` → Any
-        - `batch(items, size)` → Iterator[list]
-        - `dedupe_by(items, key)` → list[dict]
-        - `flatten(list_of_lists)` → list
+        ### `{pkg}.utils`
+        - `call_llm(prompt, model, client, max_tokens, temperature, system)` -> `str | None`
+        - `parse_json_robust(text)` -> `dict | list | None`
+        - `retry(fn, attempts, base_delay)` -> `Any`
+        - `batch(items, size)` -> `Iterator[list[T]]`
+        - `dedupe_by(items, key)` -> `list[dict[str, Any]]`
+        - `flatten(list_of_lists)` -> `list[T]`
 
         ## Pattern: Single-Turn
         ```python
-        from sdk import core, llm, utils
+        from {pkg} import core, llm
 
         items = core.fetch_items(source="...", limit=20)
         items = core.dedupe_by(items, key="id")
@@ -1102,11 +1142,13 @@ def _system_md(name: str) -> str:
 
         ## Pattern: Multi-Turn Agentic
         ```python
-        from sdk import core, llm, orchestrate
+        from {pkg} import core, llm, orchestrate
 
-        def executor(state):
-            new_items = core.fetch_items("...", limit=10)
-            new_items = [i for i in new_items if i["id"] not in state.visited]
+        def executor(state: orchestrate.TaskState) -> orchestrate.TaskState:
+            new_items = [
+                i for i in core.fetch_items("...", limit=10)
+                if i["id"] not in state.visited
+            ]
             state.visited.extend(i["id"] for i in new_items)
             classified = llm.classify_many([i["content"] for i in new_items], ["a", "b"])
             state.results.extend([
@@ -1125,47 +1167,59 @@ def _system_md(name: str) -> str:
 
         ## State Management Cheatsheet
         ```python
-        state.results    # list[dict] — accumulate output here
-        state.visited    # list[str] — track processed IDs for dedup
-        state.metadata   # dict — domain-specific data (all JSON-serializable)
-        state.turn       # int — current turn (0-indexed)
-        state.task_id    # str — use to resume: resume_task_loop(state.task_id, ...)
+        state.results    # list[dict] — accumulate JSON-serializable output here
+        state.visited    # list[str]  — track processed IDs for dedup
+        state.metadata   # dict       — domain-specific JSON-serializable data
+        state.turn       # int        — current turn (0-indexed)
+        state.task_id    # str        — resume via resume_task_loop(state.task_id, ...)
         ```
-
-        ## Gap Filling
-        Write any Python you need alongside SDK calls. Import standard library
-        modules, write helper functions inline, use list comprehensions. The SDK
-        provides domain primitives; your orchestration code fills the gaps.
         """
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Helpers & Entry Point
 # ---------------------------------------------------------------------------
 
 def _title(name: str) -> str:
     return name.replace("-", " ").title()
 
 
-# ---------------------------------------------------------------------------
-# Entry Point
-# ---------------------------------------------------------------------------
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Scaffold a Task as Code (TaC) Python SDK."
+    )
+    parser.add_argument("task_name", help="Kebab-case task name (e.g., design-system)")
+    parser.add_argument(
+        "output_dir",
+        nargs="?",
+        default=None,
+        help="Parent directory for the scaffolded SDK (default: current directory)",
+    )
+    parser.add_argument(
+        "--package",
+        dest="package_name",
+        default=None,
+        help="Optional Python package name (default: <task_name>_sdk)",
+    )
+    return parser.parse_args(argv)
+
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print(__doc__)
+    args = _parse_args(sys.argv[1:])
+    out_dir = Path(args.output_dir) if args.output_dir else None
+
+    try:
+        sdk_path = scaffold(args.task_name, out_dir, package_name=args.package_name)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    task_name = sys.argv[1].lower().replace("_", "-")
-    output_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else None
-
-    sdk_path = scaffold(task_name, output_dir)
-
-    print(f"✓ Scaffolded SDK at: {sdk_path}")
-    print(f"\nNext steps:")
-    print(f"  1. Implement sdk/core.py  — domain-specific atomic primitives")
-    print(f"  2. Implement sdk/llm.py   — domain-specific LLM operations + _PROMPT_* constants")
-    print(f"  3. Update examples/       — replace placeholder logic with real domain examples")
-    print(f"  4. Update prompts/system.md — replace TODO sections with real function list")
-    print(f"  5. python scripts/validate_sdk.py {sdk_path}")
-    print(f"  6. python scripts/gen_consumer_skill.py {sdk_path}")
+    pkg = args.package_name or _default_package_name(_normalize_task_name(args.task_name))
+    print(f"✓ Scaffolded SDK at: {sdk_path} (package: {pkg})")
+    print("\nNext steps:")
+    print(f"  1. Implement {pkg}/core.py  — domain-specific deterministic primitives")
+    print(f"  2. Implement {pkg}/llm.py   — domain-specific LLM operations + _PROMPT_* constants")
+    print("  3. Update examples/         — replace placeholder logic with real domain examples")
+    print("  4. Update prompts/system.md — replace TODO comments with real function inventory")
+    print(f"  5. python3 scripts/gen_consumer_skill.py {sdk_path}")
+    print(f"  6. python3 scripts/validate_sdk.py {sdk_path} --strict")

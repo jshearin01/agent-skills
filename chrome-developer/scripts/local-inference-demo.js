@@ -2,16 +2,11 @@
  * local-inference-demo.js
  *
  * Demonstrates multi-backend ML inference with graceful degradation:
- *   1. Chrome Built-in AI (Gemini Nano) — free, private, zero latency
- *   2. Transformers.js with WebGPU — local, larger models, offline
- *   3. ONNX Runtime Web — production, custom models
- *   4. Cloud API fallback — always available
- *
- * Usage:
- *   import { LocalInference } from './local-inference-demo.js';
- *   const ai = new LocalInference({ task: 'summarization' });
- *   await ai.init();
- *   const result = await ai.run('Text to process...');
+ *   1. Chrome Built-in AI (Gemini Nano) — free, private, zero-bundle
+ *   2. Transformers.js (v3/v4) with WebGPU/WASM — local ONNX models
+ *   3. ONNX Runtime Web — production custom ONNX models
+ *   4. WebLLM — larger MLC-compiled LLMs on WebGPU
+ *   5. Backend API proxy fallback (never embed provider API keys in client JS)
  *
  * Dependencies (install as needed):
  *   npm install @huggingface/transformers onnxruntime-web @mlc-ai/web-llm
@@ -25,7 +20,7 @@ export class BackendDetector {
   static async getAvailableBackends() {
     const backends = [];
 
-    // 1. Chrome Built-in AI
+    // 1. Chrome Built-in AI (Prompt API — Chrome 148+ stable on web & extensions)
     if ('LanguageModel' in globalThis) {
       const status = await LanguageModel.availability().catch(() => 'unavailable');
       backends.push({
@@ -39,8 +34,8 @@ export class BackendDetector {
       });
     }
 
-    // 2. WebGPU (for Transformers.js / ONNX Runtime Web)
-    const webgpuAvailable = !!(navigator.gpu && await navigator.gpu.requestAdapter());
+    // 2. WebGPU (for Transformers.js / ONNX Runtime Web / WebLLM)
+    const webgpuAvailable = !!(navigator.gpu && (await navigator.gpu.requestAdapter()));
     backends.push({
       name: 'webgpu',
       available: webgpuAvailable,
@@ -50,7 +45,7 @@ export class BackendDetector {
       latency: 'medium',
     });
 
-    // 3. WebAssembly (always available as CPU fallback)
+    // 3. WebAssembly (CPU fallback)
     backends.push({
       name: 'wasm',
       available: typeof WebAssembly !== 'undefined',
@@ -78,12 +73,14 @@ export class BackendDetector {
 
   static async report() {
     const backends = await this.getAvailableBackends();
-    console.table(backends.map(b => ({
-      backend: b.name,
-      available: b.available ? '✅' : '❌',
-      privacy: b.privacy,
-      latency: b.latency,
-    })));
+    console.table(
+      backends.map((b) => ({
+        backend: b.name,
+        available: b.available ? '✅' : '❌',
+        privacy: b.privacy,
+        latency: b.latency,
+      }))
+    );
     return backends;
   }
 }
@@ -96,26 +93,33 @@ class ChromeBuiltinAIBackend {
   name = 'chrome-builtin-ai';
   session = null;
 
-  async init(task, systemPrompt) {
+  async init(task, systemPrompt, onDownloadProgress = null) {
     if (!('LanguageModel' in globalThis)) throw new Error('Built-in AI not available');
 
     const status = await LanguageModel.availability();
     if (status === 'unavailable') throw new Error('Gemini Nano not supported on this device');
 
-    if (status === 'downloadable' || status === 'downloading') {
-      console.log('[chrome-ai] Downloading Gemini Nano model...');
+    if (status === 'downloadable' && typeof navigator !== 'undefined' && !navigator.userActivation?.isActive) {
+      throw new Error('Model download requires user activation (call from a click/gesture handler)');
     }
 
+    // Use `initialPrompts` (legacy `systemPrompt` option was removed)
     this.session = await LanguageModel.create({
-      systemPrompt: systemPrompt || this._getSystemPrompt(task),
+      initialPrompts: [
+        { role: 'system', content: systemPrompt || this._getSystemPrompt(task) },
+      ],
       monitor(m) {
         m.addEventListener('downloadprogress', (e) => {
-          console.log(`[chrome-ai] Download: ${Math.round(e.loaded / e.total * 100)}%`);
+          // e.loaded is normalized to 0..1
+          const pct = Math.round(e.loaded * 100);
+          onDownloadProgress?.(pct);
+          console.log(`[chrome-ai] Download: ${pct}%`);
         });
-      }
+      },
     });
 
-    console.log(`[chrome-ai] Ready. Tokens available: ${this.session.tokensLeft}`);
+    const remaining = this.session.inputQuota - this.session.inputUsage;
+    console.log(`[chrome-ai] Ready. Input quota remaining: ${remaining} / ${this.session.inputQuota}`);
   }
 
   _getSystemPrompt(task) {
@@ -133,26 +137,30 @@ class ChromeBuiltinAIBackend {
   async run(input, options = {}) {
     if (!this.session) throw new Error('Not initialized');
 
-    const { stream = false, signal } = options;
+    const { stream = false, signal, responseConstraint } = options;
 
-    // Check token budget
-    const tokenCost = await this.session.countPromptTokens(input);
-    if (tokenCost > this.session.tokensLeft) {
-      // Truncate input to fit
-      const ratio = this.session.tokensLeft / tokenCost * 0.9;
+    // Measure input usage against remaining inputQuota
+    const remaining = this.session.inputQuota - this.session.inputUsage;
+    const promptUsage = await this.session.measureInputUsage(input);
+    if (promptUsage > remaining && remaining > 0) {
+      const ratio = (remaining / promptUsage) * 0.9;
       input = input.slice(0, Math.floor(input.length * ratio));
-      console.warn('[chrome-ai] Input truncated to fit token budget');
+      console.warn('[chrome-ai] Input truncated to fit inputQuota');
     }
+
+    const promptOpts = {};
+    if (signal) promptOpts.signal = signal;
+    if (responseConstraint) promptOpts.responseConstraint = responseConstraint;
 
     if (stream) {
-      return this.session.promptStreaming(input, { signal });
+      return this.session.promptStreaming(input, promptOpts);
     }
-
-    return this.session.prompt(input, { signal });
+    return this.session.prompt(input, promptOpts);
   }
 
   async summarize(text) {
-    const summarizer = await Summarizer.create({ type: 'key-points', length: 'short' });
+    if (!('Summarizer' in globalThis)) throw new Error('Summarizer API unavailable');
+    const summarizer = await Summarizer.create({ type: 'tldr', length: 'short' });
     try {
       return await summarizer.summarize(text);
     } finally {
@@ -174,46 +182,48 @@ class TransformersJSBackend {
   name = 'transformers-js';
   pipeline = null;
 
-  // Model recommendations by task
   static MODELS = {
     summarization: 'Xenova/distilbart-cnn-6-6',
     classification: 'Xenova/distilbert-base-uncased-finetuned-sst-2-english',
     ner: 'Xenova/bert-base-NER',
     qa: 'Xenova/distilbert-base-uncased-distilled-squad',
     translation_en_fr: 'Xenova/opus-mt-en-fr',
-    'feature-extraction': 'Xenova/all-MiniLM-L6-v2',
-    'text-generation': 'Xenova/gpt2',
+    'feature-extraction': 'onnx-community/embeddinggemma-300m-ONNX',
+    'text-generation': 'onnx-community/Qwen3-0.6B-ONNX',
     zero_shot: 'Xenova/nli-deberta-v3-small',
   };
 
   async init(task, modelOverride = null, progressCallback = null) {
-    // Dynamic import — only load if needed
     const { pipeline, env } = await import('@huggingface/transformers');
-
     env.allowRemoteModels = true;
     env.useBrowserCache = true;
 
-    const model = modelOverride || TransformersJSBackend.MODELS[task] ||
+    const pipelineTask = task === 'chat' ? 'text-generation' : task;
+    const model =
+      modelOverride ||
+      TransformersJSBackend.MODELS[pipelineTask] ||
       TransformersJSBackend.MODELS['feature-extraction'];
 
     const device = await this._selectDevice();
     console.log(`[transformers-js] Loading ${model} on ${device}...`);
 
-    this.pipeline = await pipeline(task, model, {
+    this.pipeline = await pipeline(pipelineTask, model, {
       device,
-      dtype: device === 'webgpu' ? 'fp32' : 'q8',
-      progress_callback: progressCallback || ((p) => {
-        if (p.status === 'progress') {
-          console.log(`[transformers-js] ${p.file}: ${Math.round(p.progress)}%`);
-        }
-      }),
+      dtype: device === 'webgpu' ? 'q4f16' : 'q8',
+      progress_callback:
+        progressCallback ||
+        ((p) => {
+          if (p.status === 'progress') {
+            console.log(`[transformers-js] ${p.file}: ${Math.round(p.progress)}%`);
+          }
+        }),
     });
 
     console.log(`[transformers-js] Model loaded on ${device}`);
   }
 
   async _selectDevice() {
-    if (navigator.gpu && await navigator.gpu.requestAdapter()) return 'webgpu';
+    if (navigator.gpu && (await navigator.gpu.requestAdapter())) return 'webgpu';
     return 'wasm';
   }
 
@@ -233,8 +243,8 @@ class ONNXBackend {
 
   async init(modelUrl, options = {}) {
     const ort = await import('onnxruntime-web');
-
-    ort.env.wasm.wasmPaths = options.wasmPaths || 'https://cdn.jsdelivr.net/npm/onnxruntime-web@latest/dist/';
+    ort.env.wasm.wasmPaths =
+      options.wasmPaths || 'https://cdn.jsdelivr.net/npm/onnxruntime-web@latest/dist/';
     ort.env.wasm.numThreads = navigator.hardwareConcurrency || 4;
 
     this.session = await ort.InferenceSession.create(modelUrl, {
@@ -261,26 +271,24 @@ class ONNXBackend {
 }
 
 // ─────────────────────────────────────────────────────────
-// WEBLLM BACKEND (Full LLM Chat)
+// WEBLLM BACKEND (Full LLM Chat on WebGPU)
 // ─────────────────────────────────────────────────────────
 
 class WebLLMBackend {
   name = 'web-llm';
   engine = null;
 
-  // Available models (see https://github.com/mlc-ai/web-llm for full list)
   static MODELS = {
-    small: 'Llama-3.2-1B-Instruct-q4f16_1-MLC',
-    medium: 'Llama-3.2-3B-Instruct-q4f16_1-MLC',
-    large: 'Llama-3.1-8B-Instruct-q4f16_1-MLC',
-    phi: 'Phi-3.5-mini-instruct-q4f16_1-MLC',
-    gemma: 'gemma-2-2b-it-q4f16_1-MLC',
-    mistral: 'Mistral-7B-Instruct-v0.3-q4f16_1-MLC',
+    small: 'SmolLM2-1.7B-Instruct-q4f16_1-MLC',
+    medium: 'Qwen3-4B-q4f16_1-MLC',
+    large: 'Qwen3-8B-q4f16_1-MLC',
+    phi: 'Phi-4-mini-instruct-q4f16_1-MLC',
+    gemma: 'gemma-3-4b-it-q4f16_1-MLC',
+    coder: 'Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC',
   };
 
-  async init(modelSize = 'small', onProgress = null) {
+  async init(modelSize = 'medium', onProgress = null) {
     const { MLCEngine } = await import('@mlc-ai/web-llm');
-
     this.engine = new MLCEngine();
     if (onProgress) {
       this.engine.setInitProgressCallback((report) => onProgress(report));
@@ -294,8 +302,7 @@ class WebLLMBackend {
 
   async chat(messages, options = {}) {
     if (!this.engine) throw new Error('Not initialized');
-
-    const { stream = false, temperature = 0.7, maxTokens = 1000 } = options;
+    const { stream = false, temperature = 0.7, maxTokens = 1024 } = options;
 
     const completion = await this.engine.chat.completions.create({
       messages,
@@ -323,16 +330,14 @@ class WebLLMBackend {
 export class LocalInference {
   /**
    * @param {object} options
-   * @param {string} options.task - 'summarization' | 'classification' | 'chat' | 'embedding'
-   * @param {string} [options.systemPrompt] - Override system prompt for Built-in AI
-   * @param {string} [options.cloudApiUrl] - Fallback cloud API endpoint
-   * @param {string} [options.cloudApiKey] - Fallback cloud API key
+   * @param {string} [options.task='chat'] - 'summarization' | 'classification' | 'chat' | 'feature-extraction'
+   * @param {string} [options.systemPrompt] - System instructions for Built-in AI
+   * @param {string} [options.proxyEndpoint] - Your own backend proxy URL (never put provider API keys in client JS)
    */
   constructor(options = {}) {
     this.task = options.task || 'chat';
     this.systemPrompt = options.systemPrompt;
-    this.cloudApiUrl = options.cloudApiUrl;
-    this.cloudApiKey = options.cloudApiKey;
+    this.proxyEndpoint = options.proxyEndpoint || null;
     this.activeBackend = null;
     this.backendName = null;
   }
@@ -340,36 +345,34 @@ export class LocalInference {
   async init(onProgress = null) {
     const errors = [];
 
-    // Try backends in order of preference
     const chain = [
-      () => this._tryBuiltinAI(),
+      () => this._tryBuiltinAI(onProgress),
       () => this._tryTransformersJS(onProgress),
-      () => this._tryWasm(),
     ];
 
     for (const tryBackend of chain) {
       try {
         await tryBackend();
-        return; // Success
+        return;
       } catch (e) {
         errors.push(e.message);
         console.warn(`[inference] Backend failed: ${e.message}`);
       }
     }
 
-    if (this.cloudApiUrl) {
-      console.log('[inference] Using cloud API fallback');
-      this.backendName = 'cloud';
+    if (this.proxyEndpoint) {
+      console.log('[inference] Using backend proxy fallback');
+      this.backendName = 'backend-proxy';
       return;
     }
 
-    throw new Error(`All backends failed:\n${errors.join('\n')}`);
+    throw new Error(`All local backends failed and no proxyEndpoint configured:\n${errors.join('\n')}`);
   }
 
-  async _tryBuiltinAI() {
+  async _tryBuiltinAI(onProgress) {
     if (!('LanguageModel' in globalThis)) throw new Error('Built-in AI API not present');
     const backend = new ChromeBuiltinAIBackend();
-    await backend.init(this.task, this.systemPrompt);
+    await backend.init(this.task, this.systemPrompt, onProgress);
     this.activeBackend = backend;
     this.backendName = 'chrome-builtin-ai';
     console.log('[inference] Using Chrome Built-in AI (Gemini Nano)');
@@ -383,20 +386,11 @@ export class LocalInference {
     console.log('[inference] Using Transformers.js');
   }
 
-  async _tryWasm() {
-    // Minimal WASM fallback — just basic text processing
-    if (typeof WebAssembly === 'undefined') throw new Error('WebAssembly not supported');
-    this.backendName = 'wasm-basic';
-    console.log('[inference] Using minimal WASM fallback');
-  }
-
   async run(input, options = {}) {
-    if (this.backendName === 'cloud') {
-      return this._runCloud(input);
+    if (this.backendName === 'backend-proxy') {
+      return this._runBackendProxy(input);
     }
-
     if (!this.activeBackend) throw new Error('Not initialized. Call init() first.');
-
     return this.activeBackend.run(input, options);
   }
 
@@ -404,26 +398,21 @@ export class LocalInference {
     if (this.backendName === 'chrome-builtin-ai') {
       return this.activeBackend.run(input, { stream: true });
     }
-    // Fallback: run non-streaming and yield once
     const result = await this.run(input);
-    return (async function* () { yield result; })();
+    return (async function* () {
+      yield result;
+    })();
   }
 
-  async _runCloud(input) {
-    if (!this.cloudApiUrl || !this.cloudApiKey) {
-      throw new Error('Cloud API credentials not configured');
-    }
-
-    const response = await fetch(this.cloudApiUrl, {
+  async _runBackendProxy(input) {
+    if (!this.proxyEndpoint) throw new Error('proxyEndpoint not configured');
+    const response = await fetch(this.proxyEndpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.cloudApiKey}`,
-      },
-      body: JSON.stringify({ input, task: this.task }),
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ input, task: this.task, systemPrompt: this.systemPrompt }),
     });
-
-    if (!response.ok) throw new Error(`Cloud API error: ${response.status}`);
+    if (!response.ok) throw new Error(`Backend proxy error: ${response.status}`);
     const data = await response.json();
     return data.output || data.result || data.text;
   }
@@ -438,43 +427,20 @@ export class LocalInference {
   }
 }
 
-// Re-export individual backends for direct use
 export { ChromeBuiltinAIBackend, TransformersJSBackend, ONNXBackend, WebLLMBackend };
-
-// ─────────────────────────────────────────────────────────
-// DEMO (run in browser console: await window.demoInference())
-// ─────────────────────────────────────────────────────────
 
 if (typeof window !== 'undefined') {
   window.demoInference = async () => {
-    console.log('=== Backend Detection ===');
     await BackendDetector.report();
-
-    console.log('\n=== Initializing LocalInference ===');
     const ai = new LocalInference({
       task: 'summarization',
       systemPrompt: 'Summarize the following text in 1-2 sentences.',
     });
-
-    await ai.init((progress) => {
-      if (progress.status === 'progress') {
-        console.log(`Loading model: ${progress.file} (${Math.round(progress.progress)}%)`);
-      }
-    });
-
-    console.log(`Active backend: ${ai.backend}`);
-
-    console.log('\n=== Running Inference ===');
-    const sampleText = `
-      WebGPU is a new graphics and compute API for the web that provides access to modern GPU 
-      features. Unlike WebGL, WebGPU supports compute shaders, allowing developers to run 
-      general-purpose GPU computations directly in the browser. This enables AI workloads, 
-      physics simulations, and complex visualizations to run at near-native speeds.
-    `;
-
-    const result = await ai.run(sampleText);
-    console.log('Result:', result);
-
+    await ai.init();
+    const result = await ai.run(
+      'WebGPU brings modern GPU compute shaders to the browser, enabling fast local AI inference and graphics.'
+    );
+    console.log(`Result (${ai.backend}):`, result);
     ai.destroy();
     return result;
   };

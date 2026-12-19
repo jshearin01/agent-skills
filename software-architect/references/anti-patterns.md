@@ -32,7 +32,7 @@ These anti-patterns come from real-world failures observed over 20 years of buil
 **The Mistake**: API keys, database passwords, or encryption keys committed to version control.
 **Why It Happens**: It's the fastest way to get something working locally.
 **The Cost**: One leaked secret can compromise the entire system. Secrets in git history persist even after deletion.
-**The Fix**: Environment variables for local dev. Secrets manager (Vault, AWS Secrets Manager) for production. Scan repos for secrets in CI (tools: gitleaks, trufflehog). See security.md § Secrets Management.
+**The Fix**: Environment variables for local dev. Secrets manager (OpenBao / HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager) and OIDC workload identity for production. Scan repos for secrets in CI (tools: gitleaks, trufflehog). See security.md § Secrets Management.
 
 ## 6. Big Bang Rewrites
 **The Mistake**: Deciding to rewrite the entire system from scratch instead of incrementally improving it.
@@ -44,7 +44,7 @@ These anti-patterns come from real-world failures observed over 20 years of buil
 **The Mistake**: Deploying to production without structured logging, metrics, or tracing.
 **Why It Happens**: Observability feels like overhead when building features.
 **The Cost**: When something breaks in production (and it will), you can't diagnose it. Mean time to recovery (MTTR) goes from minutes to hours or days. You're debugging in the dark.
-**The Fix**: Structured logging, health checks, and basic metrics from day one. Add distributed tracing when you have multiple services. The investment pays for itself on the first production incident.
+**The Fix**: Structured logging, health checks, and basic metrics (via OpenTelemetry) from day one. Add distributed tracing when you have multiple services. The investment pays for itself on the first production incident.
 
 ## 8. Synchronous Call Chains
 **The Mistake**: Service A calls Service B, which calls Service C, which calls Service D — all synchronously.
@@ -74,13 +74,13 @@ These anti-patterns come from real-world failures observed over 20 years of buil
 **The Mistake**: Using a single PostgreSQL/MySQL instance for OLTP transactions, full-text search, analytics, time-series data, and caching.
 **Why It Happens**: PostgreSQL is amazingly versatile, and "one database is simpler."
 **The Cost**: Different workloads compete for resources. Analytics queries slow down user-facing queries. The database becomes the bottleneck for everything simultaneously.
-**The Fix**: Start with one database (it's fine early on). As workloads diversify, use the right tool: Redis for caching, Elasticsearch for search, time-series DB for metrics, data warehouse for analytics. This is polyglot persistence — it's earned complexity.
+**The Fix**: Start with one database (it's fine early on). As workloads diversify, use the right tool: Valkey/Redis for caching, OpenSearch/Elasticsearch for search, VictoriaMetrics/TimescaleDB for metrics/time-series, ClickHouse/DuckDB/Apache Iceberg for analytics. This is polyglot persistence — it's earned complexity.
 
 ## 13. Distributed Transactions
 **The Mistake**: Trying to achieve ACID transactions across multiple services or databases.
 **Why It Happens**: "We need consistency!" (Without analyzing whether eventual consistency is actually fine.)
 **The Cost**: Two-phase commit is slow, fragile, and doesn't work across heterogeneous systems. Distributed locks cause contention and deadlocks.
-**The Fix**: Design for eventual consistency where possible (it's fine for 95% of use cases). Use sagas with compensating actions for distributed workflows. Reserve strong consistency for the rare operations that truly need it (usually financial transactions within a single service).
+**The Fix**: Design for eventual consistency where possible (it's fine for 95% of use cases). Use the Transactional Outbox pattern for atomic DB + event publishing, and sagas or durable execution (Temporal, Restate) for multi-step distributed workflows. Reserve strong consistency for the rare operations that truly need it (usually financial transactions within a single service).
 
 ## 14. No Load Testing
 **The Mistake**: Never testing the system under realistic load before it experiences real load.
@@ -92,7 +92,7 @@ These anti-patterns come from real-world failures observed over 20 years of buil
 **The Mistake**: Making manual infrastructure changes (SSH into servers, click around in the console) without recording them.
 **Why It Happens**: "It's just a quick fix." "I'll document it later."
 **The Cost**: Environments diverge. "It works in staging but not in production" becomes routine. Disaster recovery is impossible because nobody knows the actual configuration.
-**The Fix**: Infrastructure as Code (Terraform, Pulumi, CloudFormation). All infrastructure changes go through code review and CI/CD. No manual changes in production — ever.
+**The Fix**: Infrastructure as Code (OpenTofu, Terraform, Pulumi, CloudFormation). All infrastructure changes go through code review and CI/CD. No manual changes in production — ever.
 
 ## 16. Ignoring Data Growth
 **The Mistake**: Designing schemas and queries as if the data volume will stay the same forever.

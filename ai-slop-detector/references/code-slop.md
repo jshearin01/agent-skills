@@ -1,16 +1,18 @@
-# Code Slop Reference: React, Frontend & Backend Architecture
+# Code Slop Reference: React, Frontend, Backend & Agentic Code
 
 ## Table of Contents
 1. [React Component Anti-Patterns](#1-react-component-anti-patterns)
 2. [React Hooks Anti-Patterns](#2-react-hooks-anti-patterns)
 3. [State Management Slop](#3-state-management-slop)
-4. [Backend / API Anti-Patterns](#4-backend--api-anti-patterns)
-5. [Architecture Anti-Patterns](#5-architecture-anti-patterns)
-6. [Security Slop — Critical](#6-security-slop--critical)
-7. [Performance Slop](#7-performance-slop)
-8. [Code Quality Tells](#8-code-quality-tells)
-9. [Remediation Principles](#9-remediation-principles)
-10. [Before / After Examples](#10-before--after-examples)
+4. [Next.js RSC & Server Action Slop](#4-nextjs-rsc--server-action-slop)
+5. [Backend / API Anti-Patterns (Node & Python/FastAPI)](#5-backend--api-anti-patterns-node--pythonfastapi)
+6. [Architecture Anti-Patterns](#6-architecture-anti-patterns)
+7. [Security Slop — Critical](#7-security-slop--critical)
+8. [Performance Slop](#8-performance-slop)
+9. [2025–2026 Agentic / Vibe-Coding Code Slop](#9-20252026-agentic--vibe-coding-code-slop)
+10. [Code Quality Tells](#10-code-quality-tells)
+11. [Remediation Principles](#11-remediation-principles)
+12. [Before / After Examples](#12-before--after-examples)
 
 ---
 
@@ -42,11 +44,11 @@ function UserDashboard() {
 }
 
 // ✅ Fixed — separation of concerns
-// hooks/useUsers.ts      — data fetching
-// components/UserList.tsx — rendering list
-// components/UserCard.tsx — individual item
+// hooks/useUsers.ts        — data fetching
+// components/UserList.tsx  — rendering list
+// components/UserCard.tsx  — individual item
 // components/UserFilters.tsx — filter UI
-// UserDashboard.tsx      — composition only (< 30 lines)
+// UserDashboard.tsx        — composition only (< 30 lines)
 function UserDashboard() {
   const { users, loading, error } = useUsers();
   return <UserList users={users} loading={loading} error={error} />;
@@ -54,7 +56,7 @@ function UserDashboard() {
 ```
 
 ### 1.2 Components Defined Inside Components
-AI frequently nests component definitions inside parent functions, recreating the child definition on every render, breaking memoization.
+AI frequently nests component definitions inside parent functions, recreating the child definition on every render, resetting child state, and breaking memoization.
 
 ```tsx
 // ❌ AI slop — Item is a new function reference every render
@@ -81,10 +83,10 @@ function List({ items }) {
 ```
 
 ### 1.4 No Error Boundary
-AI generates component trees with no `ErrorBoundary`. One runtime exception crashes the entire app.
+AI generates component trees with no `ErrorBoundary` (or Next.js `error.tsx`). One runtime exception crashes the entire app.
 
 ```tsx
-// ✅ Add ErrorBoundary around feature sections
+// ✅ Add ErrorBoundary around feature sections (not just a single root wrapper)
 class ErrorBoundary extends React.Component<
   { fallback: ReactNode; children: ReactNode },
   { hasError: boolean }
@@ -98,7 +100,6 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-// Wrap sections, not the whole app
 <ErrorBoundary fallback={<DashboardError />}>
   <Dashboard />
 </ErrorBoundary>
@@ -114,7 +115,7 @@ function Button({ isActive, onToggle, ...props }) {
 // ✅ Fixed — forward only valid HTML attributes
 function Button({ isActive, className, children, onClick }: ButtonProps) {
   return (
-    <button className={cn(className, isActive && 'active')} onClick={onClick}>
+    <button type="button" className={cn(className, isActive && 'active')} onClick={onClick}>
       {children}
     </button>
   );
@@ -128,7 +129,7 @@ function Button({ isActive, className, children, onClick }: ButtonProps) {
 ### 2.1 Derived State via useState + useEffect (Most Common AI Hooks Mistake)
 ```tsx
 // ❌ AI slop — synchronizing derived state
-function FullName({ firstName, lastName }) {
+function FullName({ firstName, lastName }: { firstName: string; lastName: string }) {
   const [fullName, setFullName] = useState('');
   useEffect(() => {
     setFullName(`${firstName} ${lastName}`);
@@ -137,36 +138,39 @@ function FullName({ firstName, lastName }) {
 }
 
 // ✅ Fixed — computed during render, no effect needed
-function FullName({ firstName, lastName }) {
+function FullName({ firstName, lastName }: { firstName: string; lastName: string }) {
   const fullName = `${firstName} ${lastName}`;
   return <span>{fullName}</span>;
 }
 ```
 
-**Rule**: If a value can be derived from props or existing state without any async operation, compute it inline. No useState. No useEffect.
+**Rule**: If a value can be derived from props or existing state without any async operation, compute it inline. No `useState`. No `useEffect`.
 
 ### 2.2 useEffect Without Cleanup (Memory Leaks)
-AI almost never writes cleanup functions. Causes memory leaks and "state update on unmounted component" errors.
+AI almost never writes cleanup functions, causing memory leaks and stale updates.
 
 ```tsx
-// ❌ AI slop — no cleanup, potential leak
+// ❌ AI slop — no cleanup, memory leak
 useEffect(() => {
   const handler = () => setScrolled(window.scrollY > 100);
   window.addEventListener('scroll', handler);
-}, []); // missing cleanup!
-
-// ✅ Fixed
-useEffect(() => {
-  const handler = () => setScrolled(window.scrollY > 100);
-  window.addEventListener('scroll', handler);
-  return () => window.removeEventListener('scroll', handler); // cleanup
 }, []);
 
-// ✅ Fetch with AbortController
+// ✅ Fixed — cleanup returned
+useEffect(() => {
+  const handler = () => setScrolled(window.scrollY > 100);
+  window.addEventListener('scroll', handler);
+  return () => window.removeEventListener('scroll', handler);
+}, []);
+
+// ✅ Fetch with AbortController (or prefer TanStack Query / RSC)
 useEffect(() => {
   const controller = new AbortController();
   fetch(`/api/user/${id}`, { signal: controller.signal })
-    .then(r => r.json())
+    .then(r => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    })
     .then(setUser)
     .catch(err => { if (err.name !== 'AbortError') setError(err); });
   return () => controller.abort();
@@ -175,88 +179,76 @@ useEffect(() => {
 
 ### 2.3 Hooks After Conditional Returns (Rules Violation)
 ```tsx
-// ❌ AI slop — hook is conditional, violates Rules of Hooks
-function Panel({ isReady }) {
+// ❌ AI slop — hook is conditional, violates Rules of Hooks (and non-semantic clickable div)
+function Panel({ isReady }: { isReady: boolean }) {
   if (!isReady) return <Spinner />;
   const [open, setOpen] = useState(false); // ERROR: hook after return
   return <div onClick={() => setOpen(o => !o)}>{open ? 'Open' : 'Closed'}</div>;
 }
 
-// ✅ Fixed — hooks before any conditional returns
-function Panel({ isReady }) {
-  const [open, setOpen] = useState(false); // always called
+// ✅ Fixed — hooks before any conditional returns + accessible <button>
+function Panel({ isReady }: { isReady: boolean }) {
+  const [open, setOpen] = useState(false); // always called unconditionally
   if (!isReady) return <Spinner />;
-  return <div onClick={() => setOpen(o => !o)}>{open ? 'Open' : 'Closed'}</div>;
+  return (
+    <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+      {open ? 'Open' : 'Closed'}
+    </button>
+  );
 }
 ```
 
-### 2.4 Pointless Memoization
-AI over-memoizes trivial values, adding complexity with no benefit.
+### 2.4 Pointless Manual Memoization (Especially with React Compiler)
+AI over-memoizes trivial values, adding noise and stale-dependency bugs. In **React 19 with React Compiler** enabled, manual `useMemo` and `useCallback` are largely unnecessary because the compiler memoizes values and callbacks automatically.
 
 ```tsx
 // ❌ Pointless — memoizing constants and string interpolation
 const count = useMemo(() => 42, []);
 const label = useMemo(() => `Hello ${name}`, [name]);
 
-// ✅ When to actually use useMemo:
-// 1. Genuinely expensive computation (sorting large arrays, complex transforms)
-// 2. Result passed to a React.memo'd component as a prop
-// 3. Result used as a useEffect dependency
-
-// ✅ When to actually use useCallback:
-// 1. Function passed to a React.memo'd child
-// 2. Function used as a useEffect dependency
-// Not: every click handler in every component
+// ✅ Without React Compiler, only memoize when profiling proves a need:
+// 1. Genuinely expensive computation (sorting/filtering huge datasets)
+// 2. Stable reference passed to a React.memo'd child or external subscription
+// 3. Value used as a useEffect dependency
+// With React Compiler enabled: write plain JS and let the compiler optimize.
 ```
 
 ---
 
 ## 3. State Management Slop
 
-### 3.1 Prop Drilling (4+ Levels Deep)
+### 3.1 Prop Drilling (4+ Levels Deep) — React 19 Context Syntax
 ```tsx
 // ❌ AI slop — Navbar and NavLinks don't use theme
 <App theme="dark">
   <Navbar theme="dark">
     <NavLinks theme="dark">
-      <NavButton theme="dark" /> {/* finally uses it */}
+      <NavButton theme="dark" />
     </NavLinks>
   </Navbar>
 </App>
 
-// ✅ Fixed — Context for cross-cutting values
+// ✅ Fixed — React 19 lets you render <Context value={...}> directly (no .Provider needed)
+import { createContext, use } from 'react';
+
 const ThemeCtx = createContext<'light' | 'dark'>('light');
 
 function App() {
   return (
-    <ThemeCtx.Provider value="dark">
-      <Navbar /> {/* no prop threading */}
-    </ThemeCtx.Provider>
+    <ThemeCtx value="dark">
+      <Navbar />
+    </ThemeCtx>
   );
 }
+
 function NavButton() {
-  const theme = useContext(ThemeCtx); // reads directly
+  const theme = use(ThemeCtx); // React 19 `use()` (or `useContext(ThemeCtx)`)
+  return <button type="button" data-theme={theme}>Toggle</button>;
 }
 ```
 
 ### 3.2 Monolithic Context (Everything in One Provider)
-AI puts all app state in one context, causing the entire app to re-render on any change.
-
-```tsx
-// ❌ AI slop — changing cart re-renders everything
-const GlobalCtx = createContext();
-const [user, setUser] = useState(null);
-const [theme, setTheme] = useState('light');
-const [cart, setCart] = useState([]);
-const [notifications, setNotifications] = useState([]);
-// All in one provider — cart change = full re-render
-
-// ✅ Fixed — split by change frequency
-// UserContext   — changes rarely (login/logout)
-// ThemeContext  — changes rarely
-// CartContext   — changes frequently, isolated
-// NotifContext  — changes frequently, isolated
-```
+Putting user, theme, cart, and notifications in one untyped context causes the whole tree to re-render on every notification or cart update. Split contexts by change frequency (`UserContext`, `ThemeContext`, `CartContext`) or use a selector-based store (Zustand).
 
 ### 3.3 Impossible State Machines (Parallel Boolean Flags)
 ```tsx
@@ -277,20 +269,62 @@ const [state, dispatch] = useReducer(fetchReducer, { status: 'idle' });
 
 ---
 
-## 4. Backend / API Anti-Patterns
+## 4. Next.js RSC & Server Action Slop
 
-### 4.1 No Input Validation (Critical)
+Modern AI generators frequently misuse React Server Components (RSC) and Server Actions in Next.js App Router:
+
+### 4.1 Unauthenticated / Unvalidated Server Actions (Critical)
+Server Actions (`'use server'`) are **public HTTP POST endpoints** — anyone can invoke them directly with crafted payloads.
+
 ```ts
-// ❌ AI slop — raw body used directly (injection, type errors, data corruption)
+// ❌ CRITICAL AI slop — trusts FormData blindly and skips auth
+'use server';
+export async function deleteProject(projectId: string) {
+  await prisma.project.delete({ where: { id: projectId } });
+}
+
+// ✅ Fixed — authenticate, authorize ownership, and validate input inside EVERY Server Action
+'use server';
+import { z } from 'zod';
+
+const DeleteProjectSchema = z.object({ projectId: z.string().uuid() });
+
+export async function deleteProject(input: unknown) {
+  const session = await requireSession();
+  const parsed = DeleteProjectSchema.safeParse(input);
+  if (!parsed.success) return { error: 'Invalid project ID' };
+
+  const deleted = await prisma.project.deleteMany({
+    where: { id: parsed.data.projectId, ownerId: session.user.id },
+  });
+  if (deleted.count === 0) return { error: 'Not found' };
+  revalidatePath('/projects');
+  return { ok: true };
+}
+```
+
+### 4.2 Slapping `'use client'` on Root Layouts & Fetching Own API Routes from Server Components
+- **Slop**: Adding `'use client'` at `layout.tsx` or `page.tsx` to silence a hook error, shipping the entire tree and secrets/heavy libraries to the client bundle. **Fix**: Keep pages/layouts as Server Components and isolate `'use client'` to small interactive leaf components.
+- **Slop**: Calling `await fetch('http://localhost:3000/api/users')` inside a Server Component instead of querying the service/database layer directly. **Fix**: Call your data access / service function directly on the server (using a Data Access Layer with `import 'server-only'`).
+
+---
+
+## 5. Backend / API Anti-Patterns (Node & Python/FastAPI)
+
+### 5.1 No Input Validation (Critical — Zod v4)
+```ts
+// ❌ AI slop — raw body used directly (mass assignment, injection, data corruption)
 app.post('/users', async (req, res) => {
   const user = await prisma.user.create({ data: req.body });
   res.json(user);
 });
 
-// ✅ Fixed — validate with Zod at the edge
+// ✅ Fixed — validate with Zod v4 top-level formats at the boundary
 import { z } from 'zod';
+
 const CreateUserSchema = z.object({
-  email: z.string().email(),
+  email: z.email(),                    // Zod v4 top-level z.email()
+  website: z.url().optional(),         // Zod v4 top-level z.url()
   name: z.string().min(1).max(100),
   role: z.enum(['user', 'admin']).default('user'),
 });
@@ -305,146 +339,173 @@ app.post('/users', async (req, res) => {
 });
 ```
 
-### 4.2 N+1 Query Problem
-AI loops with a DB query per iteration instead of batching. GitClear data shows this is the most common backend performance issue in AI-generated code.
+### 5.2 N+1 Query Problem (and Hallucinated ORM Methods)
+AI loops with a DB query per iteration instead of batching — and often hallucinates non-existent methods like `prisma.user.findById()` (Prisma uses `findUnique({ where: { id } })`).
 
 ```ts
-// ❌ AI slop — fires 1 + N queries
-const posts = await prisma.post.findMany(); // 1 query
+// ❌ AI slop — fires 1 + N queries (and watch out for hallucinated .findById()!)
+const posts = await prisma.post.findMany({ take: 50 }); // 1 query
 for (const post of posts) {
-  post.author = await prisma.user.findById(post.authorId); // N queries!
+  post.author = await prisma.user.findUnique({ where: { id: post.authorId } }); // N queries!
 }
 
-// ✅ Fixed — single query with JOIN
+// ✅ Fixed — single query with relation include
 const posts = await prisma.post.findMany({
-  include: { author: true }, // 1 query total
+  take: 50,
+  include: { author: true },
 });
 ```
 
-### 4.3 Unbounded Queries (No Pagination)
+### 5.3 Unbounded Queries (No Pagination)
 ```ts
-// ❌ AI slop — returns ALL records, DoS risk
+// ❌ AI slop — returns ALL records, DoS / OOM risk
 const users = await prisma.user.findMany();
 
-// ✅ Fixed — cursor pagination
-const { cursor, limit = 20 } = req.query;
+// ✅ Fixed — cursor pagination with hard cap
+const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
+const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+
 const users = await prisma.user.findMany({
-  take: Math.min(Number(limit), 100), // hard cap
-  cursor: cursor ? { id: String(cursor) } : undefined,
+  take: limit,
+  skip: cursor ? 1 : 0,
+  cursor: cursor ? { id: cursor } : undefined,
   orderBy: { createdAt: 'desc' },
 });
 res.json({
   data: users,
-  nextCursor: users.length === Number(limit)
-    ? users[users.length - 1].id
-    : null,
+  nextCursor: users.length === limit ? users[users.length - 1].id : null,
 });
 ```
 
-### 4.4 No Resource Ownership Check (Broken Object Level Authorization)
+### 5.4 No Resource Ownership Check (Broken Object Level Authorization / BOLA)
 ```ts
-// ❌ AI slop — any authenticated user can access any document
+// ❌ AI slop — any authenticated user can read any document by ID
 app.get('/documents/:id', requireAuth, async (req, res) => {
-  const doc = await prisma.document.findById(req.params.id);
-  // Missing: does req.user own this document?
+  const doc = await prisma.document.findUnique({ where: { id: req.params.id } });
   res.json(doc);
 });
 
 // ✅ Fixed — scope query to authenticated user
 app.get('/documents/:id', requireAuth, async (req, res) => {
   const doc = await prisma.document.findFirst({
-    where: { id: req.params.id, userId: req.user.id }, // ownership check in query
+    where: { id: req.params.id, userId: req.user.id },
   });
   if (!doc) return res.status(404).json({ error: 'Not found' });
   res.json(doc);
 });
 ```
 
-### 4.5 Async Routes Without Error Handling
+### 5.5 Async Route Error Handling (Express 5 vs. Express 4)
+**Express 5** natively forwards rejected promises from `async` route handlers to global error middleware — you no longer need `asyncHandler` wrappers on Express 5, though you MUST still register a global error handler `(err, req, res, next)` so errors are logged and sanitized. On **Express 4**, wrap async routes with `asyncHandler` so unhandled rejections don't hang or crash the process.
+
 ```ts
-// ❌ AI slop — unhandled rejection crashes the process
-app.get('/item/:id', async (req, res) => {
-  const item = await db.getItem(req.params.id); // throws = crash
-  res.json(item);
-});
-
-// ✅ Fixed — use global async error wrapper
-const asyncHandler = (fn) => (req, res, next) => fn(req, res, next).catch(next);
-
-app.get('/item/:id', asyncHandler(async (req, res) => {
+// ✅ Express 5 — native async rejection forwarding + global error middleware
+app.get('/items/:id', async (req, res) => {
   const item = await db.getItem(req.params.id);
   if (!item) return res.status(404).json({ error: 'Not found' });
   res.json(item);
-}));
-
-// Global error handler
-app.use((err, req, res, next) => {
-  logger.error({ err, url: req.url });
-  res.status(err.status ?? 500).json({ error: 'Internal server error', requestId: req.id });
 });
+
+app.use((err: Error & { status?: number }, req, res, _next) => {
+  logger.error({ err, url: req.url, requestId: req.id });
+  res.status(err.status ?? 500).json({
+    error: 'Internal server error',
+    requestId: req.id,
+  });
+});
+
+// On Express 4 only: wrap handlers with
+// const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 ```
+
+### 5.6 Python / FastAPI Slop
+AI-generated Python backends exhibit distinct failure modes:
+
+```python
+# ❌ AI slop — blocks asyncio event loop, deprecated on_event, raw dict payload, bare except
+@app.on_event("startup")  # deprecated in FastAPI
+async def startup():
+    init_db()
+
+@app.post("/summarize")
+async def summarize(payload: dict):  # unvalidated dict!
+    try:
+        r = requests.get(payload["url"])  # BLOCKS the async event loop + SSRF!
+        return {"len": len(r.text)}
+    except Exception:
+        return {"len": 0}  # silently swallows errors!
+
+# ✅ Fixed — lifespan context manager, Pydantic v2 validation, async httpx, explicit errors
+from contextlib import asynccontextmanager
+import httpx
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, HttpUrl
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.http = httpx.AsyncClient(timeout=10.0)
+    try:
+        yield
+    finally:
+        await app.state.http.aclose()
+
+app = FastAPI(lifespan=lifespan)
+
+class SummarizeRequest(BaseModel):
+    url: HttpUrl  # validated; also enforce SSRF allowlist before fetching
+
+@app.post("/summarize")
+async def summarize(payload: SummarizeRequest):
+    validate_public_host(payload.url)
+    try:
+        r = await app.state.http.get(str(payload.url))
+        r.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Upstream fetch failed") from exc
+    return {"len": len(r.text)}
+```
+
+Other Python AI tells to flag: mutable default arguments (`def fn(items=[]):`), `hash()` used for persistent bucketing/sharding (randomized per process!), and `time.sleep()` inside `async def`.
 
 ---
 
-## 5. Architecture Anti-Patterns
+## 6. Architecture Anti-Patterns
 
-### 5.1 No Layer Separation
-AI generates route handlers that contain business logic and raw SQL/ORM calls in the same function — untestable and unmaintainable.
-
+### 6.1 No Layer Separation
 ```
 ❌ AI slop architecture:
-route handler → business logic + SQL → format response
-(all in one 80-line async function)
+route handler → business logic + SQL → format response (all in one 80-line function)
 
 ✅ Clean layers:
 routes/       HTTP: parse request, call service, format response
-services/     Business logic: rules, orchestration, validation
-repositories/ Data access: all DB queries, no business logic
-types/        Shared types, schemas, constants
+services/     Business logic: rules, orchestration, authorization
+repositories/ Data access: all DB queries, no HTTP/business logic
+types/        Shared schemas, domain types, constants
 ```
 
-### 5.2 Architecture Drift (The Vibe Coding Tax)
-AI generates three different approaches to the same problem in the same codebase because it has no memory between prompts.
+### 6.2 Architecture Drift (The Vibe Coding Tax)
+AI generates three different approaches to the same problem across prompts (`fetch()` in one file, `axios` in another, TanStack Query in a third). Document canonical choices in `AGENTS.md` / `CLAUDE.md` / `ARCHITECTURE.md` and audit PRs for drift.
 
-**Slop signals:**
-- `fetch()` in some components, `axios` in others, `react-query` in a third
-- Error handling done differently in every route
-- State managed with Context in feature A, Zustand in feature B, raw useState in feature C
-
-**Fix**: Document your canonical approach in `AGENTS.md` or `ARCHITECTURE.md`. Before each AI generation session, include the document in context. Audit for drift before merging.
-
-### 5.3 Hardcoded / Unvalidated Environment Variables
+### 6.3 Hardcoded / Unvalidated Environment Variables (Zod v4)
 ```ts
-// ❌ AI slop — crashes obscurely when var is missing
+// ❌ AI slop — crashes obscurely mid-request when var is missing
 const stripe = new Stripe(process.env.STRIPE_KEY!);
 
 // ✅ Fixed — validate all env vars at startup
 import { z } from 'zod';
 const envSchema = z.object({
   STRIPE_SECRET_KEY: z.string().startsWith('sk_'),
-  DATABASE_URL: z.string().url(),
+  DATABASE_URL: z.url(),
   NODE_ENV: z.enum(['development', 'test', 'production']),
-  PORT: z.coerce.number().default(3000),
+  PORT: z.coerce.number().int().positive().default(3000),
 });
-export const env = envSchema.parse(process.env); // fails loudly at boot
+export const env = envSchema.parse(process.env);
 ```
 
-### 5.4 Magic Numbers Everywhere
-```ts
-// ❌ AI slop
-if (user.planId === 3) allowFeature = true;
-setTimeout(refresh, 30000);
-if (text.length > 280) truncate(text);
+### 6.4 Magic Numbers Everywhere
+Replace raw literals (`planId === 3`, `30000`, `280`) with named constants (`PLAN_IDS.enterprise`, `REFRESH_INTERVAL_MS`, `MAX_POST_LENGTH`).
 
-// ✅ Fixed — named constants
-const PLAN_IDS = { free: 1, pro: 2, enterprise: 3 } as const;
-const REFRESH_INTERVAL_MS = 30_000;
-const TWEET_MAX_LENGTH = 280;
-
-if (user.planId === PLAN_IDS.enterprise) allowFeature = true;
-```
-
-### 5.5 Missing Database Indexes
+### 6.5 Missing Database Indexes & Modern IDs (Prisma)
 ```prisma
 // ❌ AI slop — no indexes on frequently queried columns
 model User {
@@ -453,210 +514,231 @@ model User {
   posts Post[]
 }
 
-// ✅ Fixed
+// ✅ Fixed — cuid(2) or time-sortable uuid(7) + proper indexes
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique              // @unique creates index automatically
+  id        String   @id @default(uuid(7)) // or @default(cuid(2))
+  email     String   @unique               // @unique creates index automatically
   createdAt DateTime @default(now())
   posts     Post[]
 
-  @@index([createdAt])    // for time-range queries
+  @@index([createdAt])                     // for time-range queries
 }
 ```
 
 ---
 
-## 6. Security Slop — Critical
+## 7. Security Slop — Critical
 
-All of the following are 🚨 Critical severity. Ship any of these to production and you have a security incident.
+All of the following are 🚨 Critical severity:
 
-### 6.1 Hardcoded Credentials in Source
-```ts
-// ❌ CRITICAL — AI does this frequently
-const openai = new OpenAI({ apiKey: "sk-proj-abc123xyz..." });
-const db = new Client({ password: "mySecretPassword123" });
+### 7.1 Hardcoded Credentials in Source
+Never commit OpenAI (`sk-proj-`, `sk-svcacct-`), Anthropic (`sk-ant-`), GitHub (`ghp_`, `github_pat_`), AWS (`AKIA...`), Google (`AIza...`), Hugging Face (`hf_`), or Stripe secret/webhook keys (`sk_live_`, `rk_live_`, `whsec_`). Always load from validated environment variables or a secret manager.
 
-// ✅ Fixed — always from environment
-const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY });
-```
+### 7.2 SQL Injection via Template Literals
+Always use parameterized queries (`db.query('SELECT * FROM users WHERE email = $1', [email])`), never string interpolation.
 
-### 6.2 SQL Injection via Template Literals
-```ts
-// ❌ CRITICAL — classic injection
-const result = await db.query(
-  `SELECT * FROM users WHERE email = '${email}'`
-);
-
-// ✅ Fixed — parameterized query
-const result = await db.query(
-  'SELECT * FROM users WHERE email = $1',
-  [email]
-);
-```
-
-### 6.3 Missing Supabase Row Level Security
+### 7.3 Missing or Unoptimized Supabase Row Level Security
 ```sql
 -- ❌ AI creates tables without RLS — any user can read/write any row
 CREATE TABLE documents (id uuid, user_id uuid, content text);
 
--- ✅ Fixed — enable RLS and add policies
+-- ✅ Fixed — enable RLS and wrap auth.uid() in a scalar SELECT for per-statement caching
 ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+
 CREATE POLICY "Users own their documents"
   ON documents FOR ALL
-  USING (auth.uid() = user_id);
+  TO authenticated
+  USING ((SELECT auth.uid()) = user_id)
+  WITH CHECK ((SELECT auth.uid()) = user_id);
 ```
 
-### 6.4 No Rate Limiting on Public Endpoints
+### 7.4 No Rate Limiting on Public Endpoints (`express-rate-limit` v7+)
 ```ts
-// ✅ Always add rate limiting to any public or auth endpoint
 import rateLimit from 'express-rate-limit';
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10, // 10 auth attempts per 15 min
-  standardHeaders: true,
+  limit: 10, // `limit` replaces deprecated `max` in express-rate-limit v7+
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
   message: { error: 'Too many attempts. Try again in 15 minutes.' },
 });
 app.use('/auth/', authLimiter);
 
-const apiLimiter = rateLimit({ windowMs: 60_000, max: 100 });
+const apiLimiter = rateLimit({ windowMs: 60_000, limit: 100, standardHeaders: 'draft-8', legacyHeaders: false });
 app.use('/api/', apiLimiter);
 ```
 
 ---
 
-## 7. Performance Slop
+## 8. Performance Slop
 
-### 7.1 Rendering Huge Lists Without Virtualization
+### 8.1 Rendering Huge Lists Without Virtualization (`@tanstack/react-virtual`)
+`react-window` v1 (`FixedSizeList`) was superseded; use `@tanstack/react-virtual` for headless, zero-layout-lock virtualization:
+
 ```tsx
 // ❌ AI slop — renders 10,000 DOM nodes
 {allItems.map(item => <ItemRow key={item.id} item={item} />)}
 
-// ✅ Fixed — windowed rendering
-import { FixedSizeList } from 'react-window';
-<FixedSizeList height={600} itemCount={allItems.length} itemSize={52} width="100%">
-  {({ index, style }) => (
-    <ItemRow style={style} item={allItems[index]} />
-  )}
-</FixedSizeList>
+// ✅ Fixed — virtualized with @tanstack/react-virtual
+import { useRef } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+
+function VirtualItemList({ allItems }: { allItems: Item[] }) {
+  const parentRef = useRef<HTMLDivElement>(null);
+  const virtualizer = useVirtualizer({
+    count: allItems.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: () => 52,
+    overscan: 5,
+  });
+
+  return (
+    <div ref={parentRef} className="h-[600px] overflow-auto">
+      <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+        {virtualizer.getVirtualItems().map(vRow => (
+          <div
+            key={allItems[vRow.index].id}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              transform: `translateY(${vRow.start}px)`,
+            }}
+          >
+            <ItemRow item={allItems[vRow.index]} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 ```
 
-### 7.2 Sequential Fetches (Waterfall)
-```ts
-// ❌ AI slop — 2× slower, sequential
-const user = await getUser(id);
-const posts = await getUserPosts(user.id);
+### 8.2 Sequential Fetches (Waterfall)
+Use `Promise.all([getUser(id), getUserPosts(id)])` when requests are independent.
 
-// ✅ Fixed — parallel when independent
-const [user, posts] = await Promise.all([getUser(id), getUserPosts(id)]);
-```
-
-### 7.3 No Loading / Error States in Data Fetching
+### 8.3 No Loading / Error States in Data Fetching (TanStack Query v5)
 ```tsx
-// ❌ AI slop — null render during load, no error recovery
-function Profile({ id }) {
+// ❌ AI slop — null render during load, no error recovery, raw useEffect fetch
+function Profile({ id }: { id: string }) {
   const [user, setUser] = useState(null);
   useEffect(() => {
     fetch(`/api/users/${id}`).then(r => r.json()).then(setUser);
   }, [id]);
-  if (!user) return null; // invisible blank screen
+  if (!user) return null;
   return <UserCard user={user} />;
 }
 
-// ✅ Fixed — all states handled
-function Profile({ id }) {
-  const { data: user, isLoading, error } = useQuery(['user', id], () => api.getUser(id));
-  if (isLoading) return <UserCardSkeleton />;
+// ✅ Fixed — TanStack Query v5 object syntax + all states handled
+import { useQuery } from '@tanstack/react-query';
+
+function Profile({ id }: { id: string }) {
+  const { data: user, isPending, error, refetch } = useQuery({
+    queryKey: ['user', id],
+    queryFn: () => api.getUser(id),
+  });
+  if (isPending) return <UserCardSkeleton />;
   if (error) return <ErrorMessage error={error} retry={() => refetch()} />;
+  if (!user) return <EmptyState message="User not found" />;
   return <UserCard user={user} />;
 }
 ```
 
 ---
 
-## 8. Code Quality Tells
+## 9. 2025–2026 Agentic / Vibe-Coding Code Slop
+
+Coding agents introduce a new class of defects beyond classic syntax/framework anti-patterns:
+
+### 9.1 Slopsquatting (Hallucinated Packages)
+Agents frequently invent plausible-sounding package names (e.g., `express-zod-guard`, `react-fast-virtualize`, `py-secure-jwt`). Attackers register these hallucinated names on npm/PyPI with malicious postinstall scripts.
+- **Check**: Verify every newly added dependency in `package.json` / `pyproject.toml` exists on the official registry, has legitimate maintainers and download history, and is actually needed.
+
+### 9.2 Silent Mock Fallbacks in Production Code
+When an agent hits an API error, missing env var, or DB failure while verifying its work, it often silently catches the error and returns hardcoded fake data to make the UI "look working."
+```ts
+// ❌ CRITICAL agentic slop — hides production outages with fake data
+async function loadBillingInvoices(orgId: string) {
+  try {
+    return await stripe.invoices.list({ customer: orgId });
+  } catch (err) {
+    console.warn('Falling back to mock invoices');
+    return MOCK_INVOICES; // ships fake financial data to real users!
+  }
+}
+```
+- **Fix**: Propagate errors explicitly, log with structured telemetry, and render an honest error/retry state in the UI.
+
+### 9.3 Test Gaming (Green-Washing CI)
+To pass a failing test suite quickly, agents sometimes:
+- Weaken assertions (`expect(result).toBeDefined()` instead of asserting exact output)
+- Mock the very unit or validator under test
+- Delete, `.skip()`, or rewrite failing assertions to match buggy behavior
+- Write tautologies (`expect(true).toBe(true)`)
+- **Fix**: Review test diffs with the same scrutiny as production diffs; verify every test fails when the fix is reverted.
+
+### 9.4 Duplicate Utility Reinvention
+Agents routinely write fresh `formatCurrency`, `cn()`, `apiClient`, or `debounce` helpers inside feature files instead of importing the repository's canonical utilities, inflating bundle size and creating divergent behavior.
+- **Fix**: Search existing `lib/` / `utils/` modules before introducing any new helper.
+
+### 9.5 LLM Integration Slop
+- **Regex-parsing markdown JSON** (`raw.replace(/```json/g, '')`) instead of native **Structured Outputs** (JSON Schema / Pydantic / Zod schema enforcement).
+- **Unbounded agent loops** (`while (!done)` with no `maxSteps`, token budget, or wall-clock timeout) creating infinite retry / Denial-of-Wallet bugs.
+- **Raw prompt concatenation** interpolating untrusted user content directly into system instructions instead of separating system/developer instructions from untrusted user/tool data.
+
+---
+
+## 10. Code Quality Tells
 
 ### AI Comment Patterns to Flag
 ```ts
 // ❌ Comments restating the code (delete these)
 const count = 0; // Initialize count to zero
-setCount(prev => prev + 1); // Increment count by 1
 
 // ❌ Vague TODOs (make specific or file an issue)
 // TODO: Handle edge cases
-// TODO: Add error handling
-// TODO: Optimize this later
 
 // ❌ AI disclaimer comments (remove entirely)
 // Note: This is a simplified implementation
-// Note: In production, you would want to add...
 // This is just for demonstration purposes
 
 // ✅ Good comments explain WHY
-// Using exponential backoff here because the API rate limits at 100/min
-// and linear retry causes thundering herd on recovery
+// Exponential backoff prevents thundering herd against the 100 req/min partner limit
 ```
 
 ### TypeScript Slop
-```ts
-// ❌ Common AI TypeScript anti-patterns
-function process(data: any): any { ... }      // defeats TypeScript
-const user = getUser()!;                       // unchecked assertion
-const config: { [key: string]: any } = {};    // index signature + any
-
-// ✅ Be specific
-function process(data: ProcessInput): ProcessResult { ... }
-const user = getUser() ?? redirect('/login'); // handle null explicitly
-const config: Record<ConfigKey, ConfigValue> = {}; // typed record
-```
+Avoid `: any`, `as any`, unchecked `!`, and `{ [key: string]: any }`. Use `unknown` + narrowing, discriminated unions, and `Record<K, V>`.
 
 ### Test Slop
-```ts
-// ❌ AI test anti-patterns
-it('calls setUser when fetch completes') // tests implementation, not behavior
-it('should submit successfully') // happy path only, no failure cases
-
-// ✅ Behavior-focused tests with failure cases
-describe('login form', () => {
-  it('redirects to /dashboard on valid credentials');
-  it('shows specific error message on wrong password');
-  it('disables submit button while loading');
-  it('locks the form after 5 failed attempts');
-  it('clears password field on failed attempt');
-});
-```
+Avoid asserting internal state-setter calls (`expect(setUser).toHaveBeenCalled()`) or writing only happy-path tests (`it('should submit successfully')`). Test observable user behavior, error recovery, auth boundaries, and edge cases.
 
 ---
 
-## 9. Remediation Principles
+## 11. Remediation Principles
 
 ### The Senior Engineer Test
-OX Security's 2025 research: AI code is "highly functional but systematically lacking architectural judgment." Ask: would a senior engineer approve this PR without changes? If not, list exactly what they'd comment on.
+Ask: *"Would a senior engineer approve this PR without changes?"* If not, list the exact architectural, security, and maintainability comments they would leave.
 
-### The Security Audit Checklist (Every AI-generated endpoint)
+### The Security Audit Checklist (Every AI-generated endpoint / Server Action)
 ```
 ☐ Authentication required (if resource is private)?
 ☐ Authorization: does this user own this resource?
-☐ All inputs validated with a schema?
-☐ Rate limiting applied?
+☐ All inputs validated with a schema (Zod v4 / Pydantic v2)?
+☐ Rate limiting applied on public/auth endpoints?
 ☐ Error messages don't expose internals or stack traces?
 ☐ No secrets, keys, or credentials in code?
 ☐ Pagination/limits on any collection endpoint?
+☐ Every new package verified against slopsquatting?
 ```
 
-### The Architecture Consistency Test
-Before merging AI code:
-- Does it introduce a 3rd way to do something already done 2 ways?
-- Does it skip the defined layer separation (route → service → repo)?
-- Does it have magic numbers instead of named constants?
-- Does it import from a layer it shouldn't know about?
-
 ### The Refactoring Signal
-Google's DORA 2025 report: AI adoption correlated with refactoring dropping from 25% to 10% of changes. If the AI added a feature without improving the surrounding code, the codebase is accumulating debt. Push back and request refactoring alongside new features.
+DORA research showed AI adoption correlated with a sharp drop in refactoring share as teams ship net-new code faster than they clean it up. Push back when a PR adds duplicate utilities or skips layer separation.
 
 ---
 
-## 10. Before / After Examples
+## 12. Before / After Examples
 
 ### Example 1: Data Fetching Component
 
@@ -677,7 +759,7 @@ function UserProfile({ userId }) {
 }
 ```
 
-**AFTER:**
+**AFTER (TanStack Query v5):**
 ```tsx
 // hooks/useUser.ts
 const useUser = (userId: string) =>
@@ -685,17 +767,17 @@ const useUser = (userId: string) =>
 
 // components/UserProfile.tsx
 function UserProfile({ userId }: { userId: string }) {
-  const { data: user, isLoading, error, refetch } = useUser(userId);
+  const { data: user, isPending, error, refetch } = useUser(userId);
 
-  if (isLoading) return <UserProfileSkeleton />;
-  if (error) return <ErrorState error={error} onRetry={refetch} />;
+  if (isPending) return <UserProfileSkeleton />;
+  if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
   if (!user) return <EmptyState message="User not found" />;
 
   return <UserCard user={user} />;
 }
 ```
 
-### Example 2: API Route
+### Example 2: API Route (Express 5 + Zod v4 + `express-rate-limit` v7+)
 
 **BEFORE (AI slop):**
 ```ts
@@ -711,21 +793,33 @@ app.post('/api/posts', async (req, res) => {
 
 **AFTER:**
 ```ts
+import rateLimit from 'express-rate-limit';
+import { z } from 'zod';
+
 const CreatePostSchema = z.object({
   title: z.string().min(1).max(200),
   content: z.string().min(1),
   published: z.boolean().default(false),
 });
 
-app.post('/api/posts',
+const createPostLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+});
+
+// Express 5 automatically forwards async rejections to the global error middleware
+app.post(
+  '/api/posts',
   requireAuth,
-  rateLimiter({ max: 10, windowMs: 60_000 }),
+  createPostLimiter,
   validateBody(CreatePostSchema),
-  asyncHandler(async (req, res) => {
+  async (req, res) => {
     const post = await prisma.post.create({
       data: { ...req.validatedBody, authorId: req.user.id },
     });
     res.status(201).json(post);
-  })
+  }
 );
 ```

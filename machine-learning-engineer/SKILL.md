@@ -1,103 +1,97 @@
 ---
 name: machine-learning-engineer
-description: "Expert ML engineering skill covering the full lifecycle — data ingestion, feature engineering, model training, evaluation, MLOps, and production deployment. Covers classical ML (scikit-learn, XGBoost) AND deep learning (PyTorch, CNNs, transformers, LoRA/QLoRA, LLMs). Trigger on building ML pipelines, training/evaluating models, experiment tracking, model versioning/deployment, drift detection, hyperparameter tuning, PyTorch training loops, fine-tuning BERT or LLMs, building CNNs, LoRA fine-tuning, MLflow setup, DVC, BentoML, FastAPI serving, or any MLOps question. Use for architecture decisions around PyTorch, scikit-learn, XGBoost, Hugging Face Transformers, PEFT, TRL, Kubeflow, or any ML framework."
+description: "Expert ML engineering skill covering the full lifecycle — data ingestion, feature engineering, model training, evaluation, MLOps, and production deployment. Covers classical ML (scikit-learn, XGBoost, LightGBM, CatBoost, TabPFN v2) AND deep learning (PyTorch 2.x, CNNs, ModernBERT, LLMs, LoRA/QLoRA, DPO/GRPO/RLVR). Trigger on building ML pipelines, training/evaluating models, experiment tracking, model versioning/deployment, drift detection, hyperparameter tuning, PyTorch training loops, fine-tuning encoders or LLMs, building CNNs, LoRA/Unsloth/torchtune fine-tuning, MLflow 3.x setup, DVC, BentoML, vLLM/SGLang, FastAPI serving, or any MLOps question. Use for architecture decisions around PyTorch, scikit-learn, XGBoost, LightGBM, CatBoost, Polars, DuckDB, Hugging Face Transformers, PEFT, TRL, Kubeflow, or any ML framework."
 ---
 
 # Machine Learning Engineer Skill
 
 ## Overview
 
-This skill guides Claude through end-to-end ML engineering workflows — from problem framing and data processing through model training, evaluation, and production deployment — following 2025 best practices.
+This skill provides end-to-end ML engineering guidance — from problem framing and data processing through model training, evaluation, MLOps, and production deployment — following current production ML and deep learning best practices.
 
-**When you use this skill, follow these phases:**
-1. **Understand the problem** — Frame the ML task correctly before writing any code
-2. **Data & Feature Engineering** — Build robust, reproducible data pipelines
+**Follow these phases in order:**
+1. **Understand the problem** — Frame the ML task and success metrics before writing code
+2. **Data & Feature Engineering** — Build leak-free, reproducible data pipelines
 3. **Model Development** — Train, tune, and evaluate models systematically
-4. **MLOps & Experiment Tracking** — Log everything; version data, code, and models
-5. **Deployment & Serving** — Package and deploy models safely to production
-6. **Monitoring & Maintenance** — Detect drift and trigger retraining
+4. **MLOps & Experiment Tracking** — Log everything; version data, code, environments (`uv`), and models
+5. **Deployment & Serving** — Package and deploy models safely with schema validation and safe serialization
+6. **Monitoring & Maintenance** — Detect drift and automate retraining triggers
 
-For deep guidance on each phase, read the reference files below.
+For deep guidance on each phase, read the reference files listed at the bottom.
 
 ---
 
 ## Quick Reference: ML Engineering Checklist
 
 ### Problem Framing (Do First!)
-- [ ] Define the business objective and translate it to an ML task type
-  - Classification, regression, ranking, generation, anomaly detection, clustering
-- [ ] Identify success metrics: both ML metrics (AUC, RMSE) and business metrics (revenue, churn)
-- [ ] Determine data availability and feasibility
-- [ ] Define latency/throughput SLAs for inference
-- [ ] Assess class imbalance, data volume, and label quality
+- [ ] Define the business objective and translate it to an ML task type (classification, regression, ranking, generation, anomaly detection, clustering)
+- [ ] Identify success metrics: both ML metrics (AUC-PR, RMSE) and business metrics (revenue, churn, cost)
+- [ ] Determine data availability, label quality, and latency/throughput SLAs
+- [ ] Assess class imbalance and subgroup fairness risks early
 
 ### Data Pipeline
-- [ ] EDA: distributions, correlations, missing values, outliers
-- [ ] Define train/val/test splits (avoid leakage!)
-- [ ] Version datasets with DVC or a feature store
-- [ ] Build reproducible preprocessing pipelines (scikit-learn `Pipeline` or similar)
-- [ ] Document feature definitions and lineage
+- [ ] EDA: distributions, correlations, missingness mechanisms (MCAR/MAR/MNAR), outliers
+- [ ] Define train/val/test splits first (temporal or group-aware when applicable — avoid leakage!)
+- [ ] Version datasets with DVC, lakeFS, or a feature store (Feast)
+- [ ] Use Polars/DuckDB for fast ETL on large tabular files; encapsulate transforms in a scikit-learn `Pipeline`
+- [ ] Document feature definitions, types, and lineage
 
 ### Model Training
-- [ ] Start with a strong baseline (logistic regression, linear model, mean predictor)
-- [ ] Use experiment tracking (MLflow, W&B) from day one
-- [ ] Log: hyperparameters, metrics, dataset version, code commit, model artifacts
+- [ ] Start with a strong baseline (logistic regression, ridge, or TabPFN v2 for small tabular sets <10k rows)
+- [ ] Use experiment tracking (MLflow 3.x, Weights & Biases) from day one
+- [ ] Log: hyperparameters, metrics, dataset version/hash, git commit, model signature, and artifacts
 - [ ] Automate hyperparameter search (Optuna, Ray Tune)
-- [ ] Use cross-validation for small datasets; time-based splits for temporal data
+- [ ] Use stratified CV for small i.i.d. datasets; time-based splits for temporal data
 
 ### Evaluation
-- [ ] Evaluate on held-out test set (only once — never tune on the test set)
-- [ ] Use appropriate metrics for the task (see reference: model-evaluation-and-deployment.md)
-- [ ] Perform error analysis: where and why does the model fail?
-- [ ] Test for fairness and distributional bias
-- [ ] Evaluate latency and memory footprint
+- [ ] Evaluate on the held-out test set **once** — never tune on the test set
+- [ ] Use task-appropriate metrics (see [references/model-evaluation-and-deployment.md](references/model-evaluation-and-deployment.md))
+- [ ] Perform error analysis (especially high-confidence errors) and subgroup fairness checks
+- [ ] Benchmark p95/p99 latency and memory footprint under realistic batch sizes
 
 ### MLOps & Versioning
-- [ ] Register model in MLflow Model Registry or cloud registry
-- [ ] Tag every model with: dataset version, git commit, metrics, approved_by
-- [ ] Stage promotion: Candidate → Staging → Production → Archived
-- [ ] Never mutate a Production model; always create a new version
+- [ ] Register models in MLflow Model Registry (or cloud registry) with input/output signatures
+- [ ] Tag every version with: dataset hash, git commit, key metrics, `approved_by`
+- [ ] Promote via **Model Aliases** (`@challenger` → `@champion`, retaining `@previous-champion` for instant rollback; do **not** use deprecated Stages)
+- [ ] Prefer safe model serialization (`safetensors` for PyTorch/HF, `skops` or ONNX for scikit-learn) over raw `pickle`
 
 ### Deployment
-- [ ] Choose serving pattern: REST API (FastAPI/BentoML), batch, streaming, or edge
-- [ ] Containerize with Docker; use pinned dependencies
-- [ ] Implement health checks and `/predict` + `/health` endpoints
-- [ ] Set up canary/blue-green deployments for safe rollout
-- [ ] Gate deployment behind automated test suite (performance + latency thresholds)
+- [ ] Match serving stack to workload: FastAPI/BentoML/LitServe (classical & custom PyTorch), **vLLM** or **SGLang** (LLMs), **NVIDIA Triton** (multi-framework GPU), batch, streaming, or edge (ONNX/WebGPU)
+- [ ] Containerize with slim base images, `uv`-pinned lockfiles, non-root user, and `/health` + `/predict` endpoints
+- [ ] Roll out via shadow mode, canary (Kubernetes Gateway API `HTTPRoute` / Istio `v1`), or blue-green
+- [ ] Gate deployments behind automated accuracy, calibration, and latency tests
 
 ### Monitoring
-- [ ] Monitor: prediction distribution, input feature drift, business metric correlation
-- [ ] Use Evidently AI, Arize, or custom Prometheus metrics for drift detection
-- [ ] Set alerting thresholds for model degradation
-- [ ] Plan retraining triggers: scheduled, drift-triggered, or performance-gated
+- [ ] Monitor prediction distribution, input feature drift, latency/errors, and downstream business KPIs
+- [ ] Use Evidently AI (0.7+ API), Arize, or Prometheus + Grafana for drift detection
+- [ ] Define clear retraining triggers: scheduled, drift-triggered, or performance-gated
 
-### Deep Learning / Transformers (additional checks)
-- [ ] Choose the right architecture for the data modality (see deep learning reference)
-- [ ] Use pre-trained weights — never train from scratch if a backbone exists
-- [ ] Enable mixed precision (`autocast` + `GradScaler`) before first run
-- [ ] Add gradient clipping (`clip_grad_norm_`, max=1.0) to prevent exploding gradients
-- [ ] Use `torch.compile(model)` for 15–40% speedup on PyTorch 2.x
-- [ ] For LLM fine-tuning: prefer LoRA/QLoRA over full fine-tuning unless you have 100k+ examples
-- [ ] Profile with `torch.profiler` when GPU utilization is low
+### Deep Learning & LLM Training (Additional Checks)
+- [ ] Start from modern pre-trained backbones — never train from scratch if a strong foundation model exists
+- [ ] Use modern `torch.amp.autocast("cuda", dtype=...)`; prefer `bfloat16` on Ampere/Hopper/Blackwell GPUs (and **never** pair `GradScaler` with `bfloat16`)
+- [ ] Add gradient clipping (`clip_grad_norm_`, max=1.0) and `torch.compile(model)` where supported
+- [ ] Use PyTorch SDPA (`attn_implementation="sdpa"`) or FlashAttention-3/4 for transformer attention
+- [ ] For LLM adaptation: use LoRA/QLoRA (PEFT/TRL/Unsloth/torchtune) for SFT, and **DPO / GRPO / RLVR** for alignment & verifiable reasoning tasks
+- [ ] Scale multi-GPU training with DDP or **FSDP2** (`fully_shard`) and FP8/FP4 where hardware supports it
 
 ---
 
-## Core Technology Stack (2025)
+## Core Technology Stack
 
 | Category | Recommended Tools |
 |---|---|
-| Languages | Python 3.11+, SQL |
-| Classical ML | scikit-learn, XGBoost, LightGBM |
-| Deep Learning | PyTorch 2.x, torchvision, torchaudio |
-| Transformers / LLMs | Hugging Face Transformers, PEFT (LoRA/QLoRA), TRL, vLLM |
-| Experiment Tracking | MLflow (default), Weights & Biases |
-| Data Versioning | DVC, lakeFS, Feast (feature store) |
-| Pipeline Orchestration | Airflow, Kubeflow Pipelines, Prefect |
-| Model Serving | FastAPI, BentoML, TorchServe, Ray Serve, vLLM |
-| Containerization | Docker, Kubernetes |
-| Cloud ML Platforms | AWS SageMaker, GCP Vertex AI, Azure ML |
-| Monitoring | Evidently AI, Prometheus, Grafana |
-| CI/CD | GitHub Actions, GitLab CI |
+| Languages & Packaging | Python 3.11–3.13, SQL, **`uv`** (fast lockfile dependency management) |
+| Data Processing | **Polars**, **DuckDB**, pandas, PyArrow |
+| Classical / Tabular ML | scikit-learn, XGBoost, LightGBM, **CatBoost**, **TabPFN v2** (small tabular) |
+| Deep Learning | PyTorch 2.x (`torch.amp`, `torch.compile`, SDPA, FSDP2), torchvision, timm |
+| Transformers & Post-Training | Hugging Face Transformers, PEFT, TRL (`SFTTrainer`, `DPOTrainer`, `GRPOTrainer`), **Unsloth**, **torchtune**, FlashAttention-3/4 |
+| Experiment Tracking & Registry | **MLflow 3.x** (Model Aliases), Weights & Biases |
+| Data Versioning & Features | DVC, lakeFS, Feast (feature store) |
+| Pipeline Orchestration | Prefect, Airflow, Kubeflow Pipelines, Dagster |
+| Model Serving | **vLLM**, **SGLang** (LLMs); FastAPI, BentoML, **LitServe**, **NVIDIA Triton**, Ray Serve, KServe *(note: TorchServe was archived in Aug 2025)* |
+| Safe Serialization | **`safetensors`**, **`skops`**, ONNX Runtime |
+| Monitoring & Observability | Evidently AI (0.7+), Prometheus, Grafana, OpenTelemetry |
+| Containerization & CI/CD | Docker, Kubernetes (Gateway API `HTTPRoute`), GitHub Actions |
 
 ---
 
@@ -105,44 +99,43 @@ For deep guidance on each phase, read the reference files below.
 
 ### Phase 1 — Problem Setup
 
-```python
-# Start every project with this structure
+```text
 ml_project/
 ├── data/               # .dvc tracked, never commit raw data
 │   ├── raw/
 │   ├── processed/
 │   └── features/
-├── notebooks/          # Exploration only, not production code
+├── notebooks/          # Exploration only, never production code
 ├── src/
-│   ├── data/           # Data loaders, preprocessing pipelines
-│   ├── features/       # Feature engineering
+│   ├── data/           # Polars/DuckDB loaders, split logic
+│   ├── features/       # Feature engineering pipelines
 │   ├── models/         # Model definitions and training
-│   ├── evaluation/     # Metrics, error analysis
-│   └── serving/        # API, serialization
-├── tests/              # Unit + integration tests for pipelines
+│   ├── evaluation/     # Metrics, calibration, fairness, error analysis
+│   └── serving/        # FastAPI / vLLM / BentoML serving
+├── tests/              # Unit + integration + data-contract tests
 ├── configs/            # Hydra or YAML configs (no hardcoded params)
+├── pyproject.toml      # Managed with uv (uv.lock committed)
 ├── dvc.yaml            # DVC pipeline stages
-├── params.yaml         # Hyperparameters versioned with Git
-└── MLproject           # MLflow project file
+└── params.yaml         # Hyperparameters versioned with Git
 ```
 
 ### Phase 2 — Data & Feature Engineering
 
-See: `references/feature-engineering-guide.md`  
-See script: `scripts/feature_pipeline.py`
+See: [references/feature-engineering-guide.md](references/feature-engineering-guide.md)  
+See script: [scripts/feature_pipeline.py](scripts/feature_pipeline.py)
 
 Key principles:
-- **Always build a scikit-learn Pipeline** — prevents train-serve skew
+- **Encapsulate preprocessing in a scikit-learn `Pipeline`** — prevents train-serve skew
 - **Never fit on validation/test data** — fit transformers on train only, transform all splits
-- **Log feature statistics** after engineering to catch distribution drift early
-- **Use DVC to version** both raw data and engineered features as separate pipeline stages
+- **Use Polars or DuckDB** when datasets outgrow single-threaded pandas memory
+- **Use native `sklearn.preprocessing.TargetEncoder`** for leak-safe cross-fitted target encoding
 
 ```python
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler, OneHotEncoder
 from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from xgboost import XGBClassifier
 
-# Good pattern: encapsulate all preprocessing in a Pipeline
 preprocessor = ColumnTransformer([
     ("num", StandardScaler(), numeric_features),
     ("cat", OneHotEncoder(handle_unknown="ignore"), categorical_features),
@@ -153,108 +146,120 @@ pipeline = Pipeline([
     ("model", XGBClassifier(**params)),
 ])
 
-# Fit only on training data!
-pipeline.fit(X_train, y_train)
-# Same pipeline used in serving — no skew
+pipeline.fit(X_train, y_train)  # Fit ONLY on training data
 ```
 
-### Phase 3 — Experiment Tracking
+### Phase 3 — Experiment Tracking (MLflow 3.x)
 
-See: `references/mlops-tools-and-workflow.md`  
-See script: `scripts/experiment_tracking.py`
+See: [references/mlops-tools-and-workflow.md](references/mlops-tools-and-workflow.md)  
+See script: [scripts/experiment_tracking.py](scripts/experiment_tracking.py)
 
-**Non-negotiable logging checklist per run:**
-- Hyperparameters and model architecture
-- Dataset version (DVC commit hash or feature store version)
-- Git commit hash
-- All evaluation metrics (train + val + test)
-- Model artifact (registered, not just saved locally)
-- Runtime environment (Python version, key package versions)
+**Non-negotiable logging per run:** hyperparameters, DVC data MD5 hash, git commit SHA, train/val/test metrics, model signature + input example, and environment metadata.
 
 ```python
 import mlflow
+from mlflow.models import infer_signature
 
 mlflow.set_tracking_uri("http://mlflow.internal:5000")
 mlflow.set_experiment("fraud-detection-v3")
 
-with mlflow.start_run(tags={"git_commit": get_git_hash()}):
+with mlflow.start_run(tags={"git_commit": get_git_hash(), "data_md5": get_dvc_md5("data/features/train.csv")}):
     mlflow.log_params(params)
-    mlflow.log_param("dataset_version", dvc_dataset_hash())
     # ... train ...
-    mlflow.log_metrics({"auc": auc, "f1": f1, "precision": precision})
-    mlflow.sklearn.log_model(pipeline, "model",
-                             signature=infer_signature(X_train, y_pred))
+    mlflow.log_metrics({"val_auc": auc, "val_f1": f1, "val_precision": precision})
+    mlflow.sklearn.log_model(
+        pipeline,
+        name="model",  # MLflow 3.x (replaces deprecated artifact_path)
+        signature=infer_signature(X_train, y_pred),
+        input_example=X_train.iloc[:5],
+        registered_model_name="FraudDetector",
+    )
 ```
 
 ### Phase 4 — Model Evaluation
 
-See: `references/model-evaluation-and-deployment.md`  
-See script: `scripts/model_evaluation.py`
+See: [references/model-evaluation-and-deployment.md](references/model-evaluation-and-deployment.md)  
+See script: [scripts/model_evaluation.py](scripts/model_evaluation.py)
 
 **Always ask:**
-1. What is the null baseline? (predict the majority class, predict the mean)
-2. What is the business cost of FP vs FN?
-3. Does performance degrade on subgroups (demographic, temporal, geographic)?
-4. What's the 95th percentile inference latency?
+1. What is the naive baseline (majority class / mean / heuristic)?
+2. What is the asymmetric business cost of FP vs. FN (tune threshold accordingly)?
+3. Are predicted probabilities calibrated (check Brier score & reliability curve)?
+4. Does performance degrade on subgroups (demographic, temporal, geographic)?
+5. What is p95/p99 inference latency under realistic load?
 
-### Phase 5 — Deployment
+### Phase 5 — Deployment (FastAPI + MLflow Model Aliases)
 
-See: `references/model-evaluation-and-deployment.md`
+See: [references/model-evaluation-and-deployment.md](references/model-evaluation-and-deployment.md)
 
 ```python
-# Minimal production serving pattern with FastAPI
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from pydantic import BaseModel
 import mlflow.pyfunc
+import pandas as pd
 
-app = FastAPI()
-model = mlflow.pyfunc.load_model("models:/FraudDetector/Production")
+model = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global model
+    # Load by Model Alias (@champion), NOT deprecated stages (/Production)
+    model = mlflow.pyfunc.load_model("models:/FraudDetector@champion")
+    yield
+
+app = FastAPI(lifespan=lifespan)
+
+class Features(BaseModel):
+    amount: float
+    hour: int
+    country: str
 
 @app.post("/predict")
-def predict(features: dict):
-    import pandas as pd
-    df = pd.DataFrame([features])
+def predict(features: Features):
+    df = pd.DataFrame([features.model_dump()])
     prediction = model.predict(df)
     return {"prediction": prediction.tolist()}
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "model_loaded": model is not None}
 ```
 
-### Phase 6 — Deep Learning & Transformers
+### Phase 6 — Deep Learning, Transformers & Post-Training
 
-For unstructured data (text, images, audio) or state-of-the-art performance, use neural networks and pre-trained foundation models.
-
-See: `references/deep-learning-and-transformers.md`  
-See script: `scripts/neural_network_training.py`
+See: [references/deep-learning-and-transformers.md](references/deep-learning-and-transformers.md)  
+See script: [scripts/neural_network_training.py](scripts/neural_network_training.py)
 
 **Decision guide:**
-- **Tabular data (<1M rows)** → XGBoost / LightGBM first; MLP only if tree models plateau
-- **Text tasks** → Fine-tune a Hugging Face transformer (distilbert → roberta-large → LLM)
-- **Image tasks** → Fine-tune ResNet/EfficientNet; use YOLO for detection
-- **LLM fine-tuning** → Use LoRA (full GPU) or QLoRA (consumer GPU, 4-bit)
+- **Tabular (<10k rows)** → Benchmark **TabPFN v2** alongside LightGBM / CatBoost / XGBoost
+- **Tabular (10k–1M+ rows)** → LightGBM / CatBoost / XGBoost first; neural net (FT-Transformer/MLP) only if trees plateau
+- **Text classification / retrieval** → **ModernBERT** or **DeBERTa-v3**; embeddings via **Qwen3-Embedding** or **EmbeddingGemma**
+- **Image classification / detection** → ConvNeXt / EfficientNetV2 / ViT; **RF-DETR** or **YOLO12+** for detection
+- **Multimodal** → **Qwen3-VL** or **Gemma 3/4**
+- **LLM fine-tuning & post-training** → **Qwen3**, **Llama 4**, **Gemma 3/4**, **Phi-4**, **DeepSeek-V3.1** with LoRA/QLoRA (`TRL`/`Unsloth`/`torchtune`), plus **DPO / GRPO / RLVR** for preference or verifiable reasoning tasks
 
 ```python
-# Production PyTorch training loop — key pattern
-device = get_device()   # cuda / mps / cpu
+import torch
+from torch.amp import GradScaler, autocast
+
+device = get_device()
+amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+# GradScaler is ONLY needed for float16 — never enable it with bfloat16
+scaler = GradScaler("cuda", enabled=(device.type == "cuda" and amp_dtype == torch.float16))
 
 model.train()
-optimizer.zero_grad(set_to_none=True)   # Faster than zero_grad()
+optimizer.zero_grad(set_to_none=True)
 
-with autocast(device_type="cuda", enabled=device.type == "cuda"):
+with autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
     logits = model(X.to(device))
     loss = criterion(logits, y.to(device))
 
 scaler.scale(loss).backward()
 scaler.unscale_(optimizer)
-torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # Prevent exploding gradients
+torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
 scaler.step(optimizer)
 scaler.update()
-
-# Quick fine-tuning with LoRA (0.66% of parameters trained)
-from peft import LoraConfig, get_peft_model
-lora_config = LoraConfig(r=16, lora_alpha=32, target_modules=["query", "value"])
-model = get_peft_model(base_model, lora_config)
 ```
 
 ---
@@ -263,33 +268,28 @@ model = get_peft_model(base_model, lora_config)
 
 | Pitfall | Prevention |
 |---|---|
-| **Data leakage** | Fit all transformers only on training data; use Pipeline |
-| **Training-serving skew** | Use the same Pipeline object in training and serving |
-| **Test set contamination** | Use test set exactly once, at the end |
-| **Ignoring class imbalance** | Use stratified splits; try `class_weight="balanced"` |
-| **Not versioning data** | Track all datasets with DVC from day one |
-| **Models with no lineage** | Always register in MLflow with full metadata |
-| **No monitoring in prod** | Deploy drift detection alongside every model |
-| **Magic numbers in code** | All hyperparameters in `params.yaml`, not hardcoded |
-| **Notebooks in production** | Convert notebooks to `.py` scripts for pipelines |
-| **Silent failures** | Add schema validation at pipeline inputs/outputs |
+| **Data leakage** | Fit all transformers only on training data; use scikit-learn `Pipeline` & native `TargetEncoder` |
+| **Training-serving skew** | Reuse the exact fitted `Pipeline` or feature store definitions in serving |
+| **Test set contamination** | Evaluate on the test split exactly once at the end |
+| **Deprecated MLflow stages** | Use Model Aliases (`@champion`, `@challenger`) and `name="model"` on MLflow 3.x |
+| **AMP / `GradScaler` mismatch** | Use `torch.amp.autocast("cuda", dtype=...)` and enable `GradScaler` only for `float16` (never `bfloat16`) |
+| **Unsafe deserialization** | Pass `weights_only=True` to `torch.load()`, prefer `safetensors`, `skops`, or ONNX over raw `pickle` |
+| **4-bit LoRA merge corruption** | Save adapter, reload base model in `bf16`/`fp16` (unquantized), then `PeftModel.from_pretrained` + `merge_and_unload()` |
+| **Not versioning data or envs** | Track datasets with DVC and lock Python environments with `uv.lock` |
+| **No monitoring in prod** | Deploy Evidently 0.7+ / Prometheus drift checks alongside every model |
 
 ---
 
 ## Reference Files
 
-Read these files for detailed guidance on specific topics:
-
-- **`references/feature-engineering-guide.md`** — Encoding, scaling, imputation, feature selection, time-series features, handling high cardinality
-- **`references/mlops-tools-and-workflow.md`** — MLflow setup, DVC pipelines, model registry, CI/CD for ML, drift detection with Evidently
-- **`references/model-evaluation-and-deployment.md`** — Metrics deep-dive, evaluation strategies, deployment patterns, monitoring setup
-- **`references/deep-learning-and-transformers.md`** — PyTorch training loop, CNN/MLP/Transformer architectures, LoRA/QLoRA fine-tuning, training stability, distributed training, debugging
+- [references/feature-engineering-guide.md](references/feature-engineering-guide.md) — Polars/DuckDB ETL, native `TargetEncoder`, hashing, scaling, imputation, feature selection, time-series features, feature stores
+- [references/mlops-tools-and-workflow.md](references/mlops-tools-and-workflow.md) — MLflow 3.x with Model Aliases, DVC pipelines, `uv` CI/CD, orchestration, Evidently 0.7+ drift detection
+- [references/model-evaluation-and-deployment.md](references/model-evaluation-and-deployment.md) — Metrics, calibration, SHAP 0.45+, fairness, FastAPI `lifespan` + Pydantic v2, vLLM/SGLang/Triton/LitServe, Gateway API / Istio v1 canary, alias-based rollback
+- [references/deep-learning-and-transformers.md](references/deep-learning-and-transformers.md) — PyTorch 2.x AMP/SDPA/FlashAttention-3/4/FSDP2, ModernBERT/Qwen3/Llama 4/Gemma 3/4/Phi-4/RF-DETR/YOLO12+, TRL `SFTConfig`, Unsloth/torchtune, DPO/GRPO/RLVR, FP8/FP4
 
 ## Scripts
 
-Ready-to-use scripts for common ML engineering tasks:
-
-- **`scripts/feature_pipeline.py`** — End-to-end feature engineering pipeline with scikit-learn
-- **`scripts/experiment_tracking.py`** — MLflow experiment tracking template with full logging
-- **`scripts/model_evaluation.py`** — Comprehensive model evaluation with metrics, plots, and error analysis
-- **`scripts/neural_network_training.py`** — Production PyTorch training loop with mixed precision, early stopping, and Hugging Face fine-tuning (LoRA/QLoRA)
+- [scripts/feature_pipeline.py](scripts/feature_pipeline.py) — End-to-end feature engineering pipeline with scikit-learn
+- [scripts/experiment_tracking.py](scripts/experiment_tracking.py) — MLflow 3.x experiment tracking & Optuna hyperparameter search template
+- [scripts/model_evaluation.py](scripts/model_evaluation.py) — Comprehensive evaluation suite with metrics, calibration, fairness, and SHAP 0.45+
+- [scripts/neural_network_training.py](scripts/neural_network_training.py) — Production PyTorch training loop (`torch.amp`), Hugging Face ModernBERT/encoder fine-tuning, and TRL QLoRA fine-tuning with safe bf16 merge

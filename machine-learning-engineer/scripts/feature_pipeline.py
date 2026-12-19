@@ -117,7 +117,7 @@ class RareValueEncoder(BaseEstimator, TransformerMixin):
 
     def fit(self, X: pd.DataFrame, y=None):
         self.frequent_values_ = {}
-        for col in X.select_dtypes(include=["object", "category"]).columns:
+        for col in X.select_dtypes(include=["object", "category", "string"]).columns:
             freqs = X[col].value_counts(normalize=True)
             self.frequent_values_[col] = set(freqs[freqs >= self.min_frequency].index)
         return self
@@ -149,7 +149,7 @@ def detect_column_types(df: pd.DataFrame, target_col: str = "target",
         if c not in exclude
     ]
     categorical_cols = [
-        c for c in df.select_dtypes(include=["object", "category"]).columns
+        c for c in df.select_dtypes(include=["object", "category", "string"]).columns
         if c not in exclude
     ]
 

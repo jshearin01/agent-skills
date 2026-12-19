@@ -19,10 +19,10 @@ A comprehensive skill for detecting AI-generated "slop" across four domains — 
 
 | Domain | Reference File | Key Slop Signals |
 |--------|---------------|-----------------|
-| Copywriting / Text | [references/text-slop.md](references/text-slop.md) | Buzzwords, passive voice, structure tells |
-| UI / Design | [references/ui-slop.md](references/ui-slop.md) | Purple gradients, Inter font, 3-card grids |
-| React / Frontend Code | [references/code-slop.md](references/code-slop.md) | God components, useEffect abuse, no error handling |
-| Backend / Architecture | [references/code-slop.md](references/code-slop.md) | N+1 queries, hardcoded secrets, no layer separation |
+| Copywriting / Text | [references/text-slop.md](references/text-slop.md) | Buzzwords, em-dash saturation, staccato contrasts, sycophantic openers |
+| UI / Design | [references/ui-slop.md](references/ui-slop.md) | Purple gradients, Inter/Geist defaults, dark-stone+amber bentos, pulsing AI badges |
+| React / Frontend Code | [references/code-slop.md](references/code-slop.md) | God components, useEffect leaks, RSC/Server Action bugs, missing states |
+| Backend / Agentic Code | [references/code-slop.md](references/code-slop.md) | N+1 queries, unvalidated payloads, slopsquatting, silent mock fallbacks, test gaming |
 
 **Always load the relevant reference file(s) before diagnosing or fixing.**
 

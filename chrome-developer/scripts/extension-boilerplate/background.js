@@ -3,20 +3,25 @@
  *
  * Key rules:
  * 1. Register ALL listeners synchronously at top level
- * 2. Never use global variables for state (use chrome.storage)
- * 3. Use alarms for periodic work (not setInterval/setTimeout)
- * 4. Use offscreen documents for DOM APIs
+ * 2. Never rely on global variables for durable state (use chrome.storage / IndexedDB)
+ * 3. Use chrome.alarms for periodic work (not setInterval/setTimeout)
+ * 4. Use offscreen documents for DOM APIs (never expose offscreen.html in web_accessible_resources)
  */
+
+// 1x1 transparent PNG data URL fallback so notifications work without bundled icon files
+const FALLBACK_ICON_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 // ─────────────────────────────────────────────────────────
 // LISTENER REGISTRATION (must be synchronous, top-level)
+// Note: chrome.action.onClicked does NOT fire when action.default_popup is set
+// in manifest.json. Remove default_popup if you want to handle action clicks here.
 // ─────────────────────────────────────────────────────────
 
 chrome.runtime.onInstalled.addListener(onInstalled);
 chrome.runtime.onMessage.addListener(onMessage);
 chrome.alarms.onAlarm.addListener(onAlarm);
 chrome.contextMenus.onClicked.addListener(onContextMenuClicked);
-chrome.action.onClicked.addListener(onActionClicked);
 
 // ─────────────────────────────────────────────────────────
 // INSTALLATION / UPGRADE
@@ -24,23 +29,20 @@ chrome.action.onClicked.addListener(onActionClicked);
 
 async function onInstalled({ reason, previousVersion }) {
   if (reason === 'install') {
-    // First install: set defaults
     await chrome.storage.local.set({
       settings: { theme: 'light', notifications: true },
       version: chrome.runtime.getManifest().version,
       installDate: Date.now(),
     });
 
-    // Set up context menu
     chrome.contextMenus.create({
       id: 'process-selection',
       title: 'Process with Extension',
       contexts: ['selection'],
     });
 
-    // Set up periodic alarm (minimum 30s)
+    // Periodic alarm (minimum 30s = 0.5 min)
     chrome.alarms.create('sync', { periodInMinutes: 30 });
-
     console.log('[bg] Extension installed');
   }
 
@@ -57,21 +59,24 @@ async function onInstalled({ reason, previousVersion }) {
 // ─────────────────────────────────────────────────────────
 
 function onMessage(message, sender, sendResponse) {
-  // Route to handler based on action
+  // Ignore messages targeting the offscreen document
+  if (message.target && message.target !== 'background') return;
+
   const handlers = {
-    getSettings: () => getSettings().then(sendResponse),
-    processText: () => processText(message.text).then(sendResponse),
-    openOffscreen: () => runInOffscreen(message.payload).then(sendResponse),
+    getSettings: () => getSettings(),
+    updateSettings: () => updateSettings(message.updates),
+    processText: () => processText(message.text),
+    parseHtmlOffscreen: () => runInOffscreen(message.html),
   };
 
   const handler = handlers[message.action];
-  if (handler) {
-    handler();
-    return true; // Keep channel open for async response
-  }
+  if (!handler) return;
 
-  // Ignore messages from offscreen doc meant for other targets
-  if (message.target && message.target !== 'background') return;
+  handler()
+    .then((result) => sendResponse({ ok: true, result }))
+    .catch((err) => sendResponse({ ok: false, error: err.message }));
+
+  return true; // Keep message channel open for async response
 }
 
 // ─────────────────────────────────────────────────────────
@@ -85,7 +90,9 @@ async function getSettings() {
 
 async function updateSettings(updates) {
   const current = await getSettings();
-  await chrome.storage.local.set({ settings: { ...current, ...updates } });
+  const next = { ...current, ...updates };
+  await chrome.storage.local.set({ settings: next });
+  return next;
 }
 
 // ─────────────────────────────────────────────────────────
@@ -111,22 +118,21 @@ async function ensureOffscreenDocument() {
   creatingOffscreen = chrome.offscreen.createDocument({
     url: 'offscreen.html',
     reasons: ['DOM_PARSER'],
-    justification: 'Parse HTML content from clipboard/network',
+    justification: 'Parse HTML content using DOMParser outside the service worker',
   });
-  await creatingOffscreen;
-  creatingOffscreen = null;
+  try {
+    await creatingOffscreen;
+  } finally {
+    creatingOffscreen = null;
+  }
 }
 
-async function runInOffscreen(payload) {
+async function runInOffscreen(html) {
   await ensureOffscreenDocument();
-  return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage(
-      { target: 'offscreen', action: 'process', payload },
-      (response) => {
-        if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
-        else resolve(response);
-      }
-    );
+  return chrome.runtime.sendMessage({
+    target: 'offscreen',
+    action: 'parseHtml',
+    html,
   });
 }
 
@@ -135,8 +141,6 @@ async function runInOffscreen(payload) {
 // ─────────────────────────────────────────────────────────
 
 async function onAlarm({ name }) {
-  console.log(`[bg] Alarm fired: ${name}`);
-
   if (name === 'sync') {
     await performSync();
   }
@@ -145,12 +149,9 @@ async function onAlarm({ name }) {
 async function performSync() {
   const { lastSync } = await chrome.storage.local.get('lastSync');
   const now = Date.now();
-
-  // Only sync if more than 25 minutes have passed (alarm can fire early)
   if (lastSync && now - lastSync < 25 * 60 * 1000) return;
 
   try {
-    // Your sync logic here
     console.log('[bg] Syncing...');
     await chrome.storage.local.set({ lastSync: now });
   } catch (error) {
@@ -162,52 +163,42 @@ async function performSync() {
 // CONTEXT MENU
 // ─────────────────────────────────────────────────────────
 
-async function onContextMenuClicked({ menuItemId, selectionText }, tab) {
-  if (menuItemId !== 'process-selection') return;
-  if (!selectionText) return;
+async function onContextMenuClicked({ menuItemId, selectionText }) {
+  if (menuItemId !== 'process-selection' || !selectionText) return;
 
   const result = await processText(selectionText);
 
-  // Show notification with result
   chrome.notifications.create({
     type: 'basic',
-    iconUrl: 'icons/icon48.png',
-    title: 'Result',
+    iconUrl: FALLBACK_ICON_DATA_URL,
+    title: 'Processing Result',
     message: result.summary || 'Processing complete',
   });
 }
 
 // ─────────────────────────────────────────────────────────
-// ACTION BUTTON
+// CORE LOGIC (Chrome Built-in AI with Fallback)
 // ─────────────────────────────────────────────────────────
 
-async function onActionClicked(tab) {
-  // When action has no popup, this fires; with popup defined, popup opens instead.
-  console.log('[bg] Action clicked on tab:', tab.id);
-}
-
-// ─────────────────────────────────────────────────────────
-// CORE LOGIC
-// ─────────────────────────────────────────────────────────
-
-async function processText(text) {
-  // Example: Use Chrome Built-in AI if available
+async function processText(text = '') {
   if ('LanguageModel' in globalThis) {
     const status = await LanguageModel.availability();
     if (status === 'available') {
+      // Modern Prompt API uses initialPrompts (legacy systemPrompt was removed)
       const session = await LanguageModel.create({
-        systemPrompt: 'Summarize text in one sentence.',
+        initialPrompts: [
+          { role: 'system', content: 'Summarize the provided text in one concise sentence.' },
+        ],
       });
       try {
         const summary = await session.prompt(text.slice(0, 2000));
-        return { summary, source: 'local-ai' };
+        return { summary, source: 'chrome-builtin-ai' };
       } finally {
         session.destroy();
       }
     }
   }
 
-  // Fallback: simple word count
   const wordCount = text.split(/\s+/).filter(Boolean).length;
   return { summary: `${wordCount} words`, source: 'fallback' };
 }

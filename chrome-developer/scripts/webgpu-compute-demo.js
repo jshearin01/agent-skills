@@ -58,28 +58,22 @@ const SOFTMAX_SHADER = /* wgsl */ `
 @group(0) @binding(1) var<storage, read_write> output: array<f32>;
 @group(0) @binding(2) var<uniform> length: u32;
 
-var<workgroup> maxVal: atomic<u32>;  // reinterpret as f32
-var<workgroup> sumExp: f32;
-
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3u,
-        @builtin(local_invocation_id) lid: vec3u) {
+fn main(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
-  if (i >= length) { return; }
-  
-  // Simple (non-workgroup-optimized) softmax for clarity
-  // Find max for numerical stability
+  if (length == 0u || i >= length) { return; }
+
+  // Numerically stable softmax (subtract max before exp)
   var maxV = input[0];
   for (var j = 1u; j < length; j++) {
     maxV = max(maxV, input[j]);
   }
-  
-  // Sum of exp
+
   var expSum = 0.0f;
   for (var j = 0u; j < length; j++) {
     expSum += exp(input[j] - maxV);
   }
-  
+
   output[i] = exp(input[i] - maxV) / expSum;
 }
 `;
@@ -106,21 +100,22 @@ export class WebGPUCompute {
 
   /**
    * Check if WebGPU is available on this device.
-   * @returns {{ available: boolean, reason?: string, info?: object }}
+   * @returns {Promise<{ available: boolean, reason?: string, vendor?: string, architecture?: string, device?: string, hasFloat16?: boolean, hasTimestampQuery?: boolean, maxBufferSize?: number }>}
    */
   static async checkSupport() {
     if (!navigator.gpu) {
       return { available: false, reason: 'navigator.gpu not present' };
     }
-    
+
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) {
       return { available: false, reason: 'No WebGPU adapter found (unsupported GPU)' };
     }
-    
-    const info = await adapter.requestAdapterInfo();
+
+    // Synchronous property (adapter.requestAdapterInfo() was removed in Chrome 127+)
+    const info = adapter.info;
     const features = [...adapter.features];
-    
+
     return {
       available: true,
       vendor: info.vendor,

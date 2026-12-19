@@ -2,173 +2,137 @@
 name: task-as-code
 description: >
   Generate a reusable, platform-agnostic Python SDK for any task domain using the Task as
-  Code (TaC) pattern — the generalized form of Perplexity's Search as Code architecture.
+  Code (TaC) pattern — aligned with Perplexity's Search as Code, Cloudflare Code Mode,
+  Anthropic Programmatic Tool Calling (PTC) / Code Execution with MCP, and smolagents.
   Use this skill whenever someone wants to make a complex multi-step task reusable and
   programmable: building an SDK for a domain (design systems, data analysis, document
   processing, code review, market research, competitive intelligence), creating a workflow
-  that benefits from parallelism and composable primitives, or packaging agentic task logic
-  so any LLM can orchestrate it via generated code. Trigger on: build me an SDK for X,
-  make X programmatic, create a reusable workflow for X, turn X into code, generate a
-  design system SDK, I want to automate X with an LLM, package this as a reusable skill,
-  or any request to structure a complex domain task as composable Python building blocks.
+  that benefits from sandboxed code execution, parallelism, and composable primitives, or
+  packaging agentic task logic so any LLM can orchestrate it via generated Python code.
 ---
 
 # Task as Code (TaC)
 
-A meta-skill for creating domain-specific, reusable Python SDKs that expose task
-primitives for LLM orchestration — the platform-agnostic generalization of Perplexity's
-Search as Code (SaC) architecture.
+A meta-skill for creating domain-specific, reusable Python SDKs that expose typed task primitives for LLM code orchestration — the portable library counterpart to **Perplexity Search as Code (SaC)**, **Cloudflare Code Mode**, **Anthropic Programmatic Tool Calling (PTC) / Code Execution with MCP**, and **Hugging Face `smolagents`**.
 
 ## What is Task as Code?
 
-Traditional LLM usage treats a task as a single prompt: hand the model a goal and expect
-everything in one context window. TaC inverts this: instead of a monolithic prompt, you
-expose the task's *building blocks* as a Python SDK. A control-plane LLM then generates
-Python code that composes those building blocks into a bespoke pipeline for each specific
-request.
+Traditional tool-calling agents loop serially through JSON tool calls, dumping every raw intermediate result into the LLM context window. TaC inverts this: you expose the domain's building blocks as a typed Python SDK (`<task_name>_sdk`), and a control-plane LLM writes short Python orchestration code that runs inside an **isolated sandbox**, filters/transforms/batches data deterministically in Python, and returns only distilled results to the model context.
 
 **The three layers of every TaC SDK:**
 
-1. **Control Plane** — An LLM generates Python orchestration code tailored to each request
-2. **SDK Layer** — Composable Python primitives (atomic ops + LLM sub-calls with embedded prompts)
-3. **State Layer** — Filesystem-based persistence for multi-turn agentic workflows
+1. **Control Plane** — An LLM reads `SKILL.md` and generates request-specific Python code executed in a sandbox.
+2. **SDK Layer (`<task_name>_sdk/`)** — Composable Python primitives: deterministic ops (`core.py`), focused LLM sub-calls (`llm.py`), and shared utilities (`utils.py`).
+3. **State Layer (`orchestrate.py`)** — Atomic filesystem-backed state (`state.json`, `turns.jsonl`) for multi-turn resumption.
 
-This gives you composability, efficiency (parallelism, batching), reusability across
-projects, and adaptability — the control-plane LLM designs a new pipeline per request,
-not a fixed one.
-
-**Read `references/pattern-theory.md` for the full TaC architecture deep dive before starting.**
+**Read [`references/pattern-theory.md`](references/pattern-theory.md) before starting** for the full TaC theory, 2026 code-execution ecosystem positioning, and sandboxing model.
 
 ---
 
 ## When to Create a TaC SDK
 
-TaC is the right pattern when:
-- The task has 5+ repeatable atomic operations (fetch, filter, transform, score, etc.)
-- Workflows vary enough per request that a single prompt is inefficient or fragile
-- The task benefits from parallelism or multi-turn state (many sub-calls per task)
-- You want the task reusable across projects as an installable packaged skill
+Use TaC when:
+- The task has 5+ repeatable operations (fetch, filter, transform, score, classify, extract, validate)
+- Workflows vary per request so a rigid pipeline is too brittle, yet serial JSON tool loops waste tokens
+- Intermediate data is large (hundreds of rows, docs, or API records) and should be filtered in Python before hitting the LLM context
+- You want a reusable, testable, model-agnostic package consumable by any coding agent
 
-It's overkill when the task is a single LLM call with minor variation. Use a prompt
-template in that case.
+Skip TaC when a single structured LLM call or simple shell script solves the problem.
+
+---
+
+## Sandboxing & Execution Safety (Mandatory for LLM-Generated Code)
+
+Never execute LLM-generated orchestration code directly on a developer host or production server with ambient credentials. Always run generated scripts inside an isolated sandbox:
+
+| Sandbox Option | Best For | Isolation Boundary |
+|----------------|----------|--------------------|
+| **E2B / Modal / Daytona** | Managed cloud agent execution | Firecracker / gVisor microVMs |
+| **Cloudflare Sandboxes / Code Mode** | Edge/serverless multi-tenant apps | Isolated containers / V8 isolates |
+| **Rootless Docker / Podman** | Self-hosted CI & internal services | `--read-only`, `--cap-drop=ALL`, `--pids-limit`, memory/CPU caps, egress proxy |
+| **Pyodide / WASM** | Pure-Python data transforms, zero host I/O | WebAssembly linear memory sandbox |
+
+**Credential & egress rules:**
+- Never inject long-lived production secrets or cloud admin keys into sandbox environment variables; broker API calls through a least-privilege egress proxy with scoped short-lived tokens.
+- Enforce wall-clock timeouts, max memory/CPU, bounded output truncation, and domain allowlists on outbound HTTP.
 
 ---
 
 ## Step 1: Analyze the Task Domain
 
-Before writing any code, reason carefully about the domain. Ask:
+Before writing code, identify:
+1. **Goal:** What end-to-end outcome does the SDK enable?
+2. **Deterministic primitives (`core.py`):** Fetch, parse, filter, dedupe, score, rank, transform.
+3. **Intelligence primitives (`llm.py`):** Extract, classify, generate, summarize, verify — each with a single focused prompt and structured output schema.
+4. **Data contracts:** Typed dataclasses or Pydantic v2 models flowing cleanly between functions.
+5. **Multi-turn state:** What goes into `TaskState.results`, `visited`, and `metadata`.
 
-1. **What is the goal?** (e.g., "generate a design system", "analyze a codebase")
-2. **What are the atomic operations?** List every distinct sub-operation the task requires
-3. **Which operations are deterministic vs. intelligence-requiring?**
-   - Deterministic: fetch, filter, sort, deduplicate, transform → `core.py`
-   - Intelligence-required: extract, classify, generate, summarize, validate → `llm.py`
-4. **What data flows between operations?** Define input/output types per primitive
-5. **What state must persist across turns?** (partial results, visited items, counters)
-
-Document this analysis as inline comments — it seeds the auto-generated SKILL.md.
-
-**Read `references/sdk-design.md` before Step 3 (implementation).**
+**Read [`references/sdk-design.md`](references/sdk-design.md) before Step 3 (implementation).**
 
 ---
 
 ## Step 2: Design the Primitive Hierarchy
 
-Organize primitives into two tiers:
+- **Tier 1 — Atomic Primitives (`core.py`):** Single-purpose deterministic Python functions (`fetch_`, `filter_`, `dedupe_by`, `score_`, `transform_`, `segment_`). No LLM calls.
+- **Tier 2 — LLM Primitives & Composites (`llm.py`):** One focused LLM call per function (`classify_`, `extract_`, `summarize_`, `verify_`), plus a parallel `*_many()` batch variant.
 
-**Tier 1 — Atomic Primitives** (lowest level, single-purpose):
-- One thing, pure Python, no LLM calls
-- Named with verbs: `fetch_`, `filter_`, `dedupe_`, `score_`, `transform_`, `batch_`
-- Typed parameters and return types throughout
-
-**Tier 2 — Composite Operations** (higher level, common patterns):
-- Combine 2–4 atomics into common workflows
-- May include one LLM sub-call
-- Named for the compound action: `fetch_and_rank_`, `search_and_extract_`
-
-**Domain type → primitive pattern mapping:**
-
-| Domain Type | Example | Core Primitives | LLM Primitives |
-|------------|---------|----------------|----------------|
-| Retrieval | Web research | `fetch_`, `filter_`, `dedupe_`, `rank_` | `extract_`, `verify_` |
+| Domain Type | Example | Core Primitives (`core.py`) | LLM Primitives (`llm.py`) |
+|------------|---------|-----------------------------|---------------------------|
+| Retrieval | Research | `fetch_`, `filter_`, `dedupe_by`, `score_` | `extract_`, `verify_` |
 | Generation | Design systems | `parse_spec_`, `validate_`, `assemble_` | `plan_`, `generate_`, `refine_` |
 | Analysis | Code review | `load_`, `profile_`, `segment_`, `score_` | `classify_`, `summarize_` |
-| Transformation | ETL / format conversion | `read_`, `map_`, `normalize_`, `write_` | `enrich_`, `infer_` |
+| Transformation | ETL | `read_`, `map_`, `normalize_`, `write_` | `enrich_`, `infer_` |
 
 ---
 
 ## Step 3: Scaffold the SDK Structure
 
-Run the scaffold script to create the folder structure:
+Run the scaffold script (creates a non-colliding package name `<task_name>_sdk` by default, or pass `--package <name>`):
 
 ```bash
-python scripts/scaffold_sdk.py <task-name>
+python3 scripts/scaffold_sdk.py <task-name> [output-dir]
 ```
 
 This creates:
 
-```
+```text
 <task-name>-sdk/
-├── SKILL.md              ← Consumer skill (generate last, in Step 6)
-├── sdk/
-│   ├── __init__.py       ← Public API exports
-│   ├── core.py           ← Tier 1 atomic primitives (deterministic)
-│   ├── llm.py            ← Tier 2 LLM-powered operations + embedded prompts
-│   ├── orchestrate.py    ← Agentic loop + TaskState + filesystem persistence
-│   └── utils.py          ← Shared helpers (call_llm, parse_json, retry, batch)
+├── SKILL.md                  ← Consumer skill (generate in Step 6)
+├── pyproject.toml            ← Modern packaging (uv / pip install -e .)
+├── requirements.txt          ← Direct dependency pins
+├── <task_name>_sdk/          ← Unique package namespace (avoids `sdk` collisions)
+│   ├── __init__.py           ← Exports core, llm, orchestrate, utils submodules
+│   ├── core.py               ← Deterministic primitives
+│   ├── llm.py                ← LLM-powered operations + _PROMPT_* constants
+│   ├── orchestrate.py        ← TaskState + atomic save/load + agentic loop
+│   └── utils.py              ← Provider-agnostic call_llm, parse_json_robust, retry, batch
 ├── examples/
-│   ├── simple_usage.py   ← Stateless single-turn example
-│   └── agentic_usage.py  ← Multi-turn agentic example with state save/load
-├── prompts/
-│   └── system.md         ← System prompt for the control-plane LLM
-└── requirements.txt
+│   ├── simple_usage.py       ← Stateless single-turn example
+│   └── agentic_usage.py      ← Multi-turn agentic example with state persistence
+└── prompts/
+    └── system.md             ← Control-plane system prompt (<2,000 tokens)
 ```
 
 ---
 
 ## Step 4: Implement the SDK Modules
 
-### `sdk/core.py` — Atomic Primitives
+### `<task_name>_sdk/core.py` — Deterministic Primitives
+- Deterministic Python + explicit I/O timeouts (`timeout: float = 30.0` for HTTP/file reads); zero LLM calls.
+- Every public function has full type annotations (all parameters + return type) and a docstring with Args/Returns/Example.
+- Reuse `dedupe_by` from `.utils` instead of duplicating logic.
 
-Write pure Python functions. Rules:
-- Every function has type hints + complete docstring (Args/Returns/Example)
-- No global state; all dependencies are explicit parameters
-- Functions are idempotent where possible
-- Raise descriptive exceptions, never silently fail
-
-```python
-# Pattern for core.py
-def fetch_items(
-    source: str,
-    limit: int = 10,
-    filters: dict[str, str] | None = None,
-) -> list[dict]:
-    """Fetch items from source with optional filtering.
-
-    Args:
-        source: URL or identifier for the data source.
-        limit: Maximum number of items to return.
-        filters: Optional key-value filters to apply.
-
-    Returns:
-        List of item dicts with at minimum {"id", "content"} keys.
-
-    Example:
-        items = fetch_items("https://api.example.com/data", limit=20)
-    """
-    ...
-```
-
-### `sdk/llm.py` — LLM-Powered Operations
-
-Embed prompts as module-level constants. The most important rule: each function owns
-exactly ONE `_PROMPT_*` constant, never assembled inline.
+### `<task_name>_sdk/llm.py` — LLM-Powered Operations
+Each function owns **one** module-level `_PROMPT_*` constant (never assembled inline), accepts `client: Any = None`, returns a typed dataclass or Pydantic v2 model (or `None` on per-item failure), and pairs with a `*_many()` batch variant.
 
 ```python
-# Pattern for llm.py
+from dataclasses import dataclass
+from typing import Any
+from .utils import call_llm, parse_json_robust
+
 _PROMPT_CLASSIFY = """\
 Classify the item into one of: {categories}.
-Return JSON: {{"category": "<choice>", "confidence": <0-1>, "reason": "<sentence>"}}
+Return JSON only: {{"category": "<choice>", "confidence": <0.0-1.0>, "reason": "<one sentence>"}}
 Item: {item}"""
 
 @dataclass
@@ -177,107 +141,76 @@ class ClassifyResult:
     confidence: float
     reason: str
 
-def classify_item(item: str, categories: list[str], client=None) -> ClassifyResult | None:
-    """Classify an item into one of the provided categories. ..."""
+def classify_item(
+    item: str,
+    categories: list[str],
+    client: Any = None,
+) -> ClassifyResult | None:
+    """Classify an item into one of the provided categories."""
     prompt = _PROMPT_CLASSIFY.format(categories=", ".join(categories), item=item)
     raw = call_llm(prompt, client=client)
-    return parse_json_robust(raw, ClassifyResult)
-
-def classify_many(items, categories, concurrency=8, client=None) -> list[ClassifyResult | None]:
-    """Batch-classify items using thread-pool concurrency. ..."""
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        return [f.result() for f in [pool.submit(classify_item, i, categories, client) for i in items]]
+    data = parse_json_robust(raw)
+    if not isinstance(data, dict):
+        return None
+    try:
+        return ClassifyResult(
+            category=str(data["category"]),
+            confidence=float(data["confidence"]),
+            reason=str(data["reason"]),
+        )
+    except (KeyError, ValueError, TypeError):
+        return None
 ```
 
-**Provide both `_single` and `_many` variants for every LLM operation.** Batch functions
-are the primary path for production use.
+> **Structured Outputs option:** Because `anthropic`, `openai`, and `google-genai` already depend on **Pydantic v2**, you may also define `BaseModel` result schemas and pass `response_schema` / native provider Structured Outputs (see [`references/sdk-design.md`](references/sdk-design.md)).
 
-### `sdk/orchestrate.py` — Agentic Loop + State
+### `<task_name>_sdk/orchestrate.py` — Agentic Loop + Atomic State
+Implements `TaskState`, `save_state` (atomic `tmp_file.replace(state_file)`), `load_state`, `run_task_loop`, and `resume_task_loop`.
 
-See `references/sdk-design.md` §State Management for the full `TaskState` schema and
-turn-loop pattern. At minimum implement:
-- `TaskState` — serializable dataclass with `task_id`, `goal`, `turn`, `results`, `visited`, `metadata`
-- `save_state(state, state_dir)` — atomic write (write-temp-then-rename)
-- `load_state(state_dir, task_id)` — returns `TaskState | None`
-- `run_task_loop(goal, executor_fn, goal_met_fn, max_turns)` — the main loop
-- `resume_task_loop(task_id, executor_fn, goal_met_fn)` — resume interrupted runs
-
-### `sdk/utils.py` — Shared Helpers
-
-Include: `call_llm`, `parse_json_robust`, `retry`, `batch`, `dedupe_by`, `flatten`.
-
-`call_llm` must be provider-agnostic: auto-detect `ANTHROPIC_API_KEY` → use `anthropic`
-SDK; else `OPENAI_API_KEY` → use `openai` SDK; else raise `LLMConfigError`.
-
-See `references/sdk-design.md` for complete implementation patterns.
+### `<task_name>_sdk/utils.py` — Shared Helpers
+Implements provider-agnostic `call_llm` (supporting **Anthropic Messages**, **OpenAI Responses API** + `OPENAI_BASE_URL`, and **Google Gemini `google-genai`**, with `TAC_MODEL` env overrides, safe `ThinkingBlock` skipping, and reasoning-safe optional `temperature`), `parse_json_robust` (earliest-bracket JSON decoder), `retry`, `batch`, `dedupe_by`, and `flatten`.
 
 ---
 
-## Step 5: Write Examples and System Prompt
+## Step 5: Write Examples & Control-Plane Prompt
 
-**`examples/simple_usage.py`** — 3–5 core SDK functions, stateless, runnable with
-`python examples/simple_usage.py` (with env vars set).
-
-**`examples/agentic_usage.py`** — demonstrates `run_task_loop`, state save/load,
-and `resume_task_loop` for interrupted recovery.
-
-**`prompts/system.md`** — the system prompt the control-plane LLM reads when using
-the SDK. Must stay under 2,000 tokens. Structure:
-1. Purpose statement (1 paragraph)
-2. Available modules with function table
-3. 2–3 complete few-shot orchestration examples
-4. State management cheatsheet
+- **`examples/simple_usage.py`** — Stateless single-turn script runnable with `python3 examples/simple_usage.py`.
+- **`examples/agentic_usage.py`** — Multi-turn loop with `.tac_state/` checkpointing and `resume_task_loop`.
+- **`prompts/system.md`** — Concise control-plane system prompt (<2,000 tokens) with module overview, function inventory, 2 examples, and state cheatsheet.
 
 ---
 
-## Step 6: Generate the Consumer SKILL.md
-
-Run the generator after implementing all modules:
+## Step 6: Validate & Generate Consumer `SKILL.md`
 
 ```bash
-python scripts/gen_consumer_skill.py <task-name>-sdk/
+python3 scripts/gen_consumer_skill.py <task-name>-sdk/
+python3 scripts/validate_sdk.py <task-name>-sdk/ --strict
 ```
 
-Or generate manually following `references/skill-output-template.md`.
-
-The consumer SKILL.md ships with the SDK and teaches other LLMs to use it. It must:
-- Have YAML frontmatter with a triggering `description`
-- Stay under 2,000 tokens / 500 lines
-- Lead with 2–3 complete code examples before any explanation
-- List ALL public functions in a table grouped by module
-- Show the state management pattern explicitly
+Review the generated `SKILL.md` against [`references/skill-output-template.md`](references/skill-output-template.md) and ensure it stays under 500 lines (~2,000 tokens), leads with runnable examples using the actual `<task_name>_sdk` imports, and has no remaining `TODO` placeholders.
 
 ---
 
 ## Output Checklist
 
-Before considering the SDK complete:
-
-- [ ] `sdk/__init__.py` exports all public functions from all modules
-- [ ] Every `core.py` / `llm.py` function has type hints + docstring + example
-- [ ] Every `llm.py` function has a module-level `_PROMPT_*` constant
-- [ ] `orchestrate.py` implements `TaskState`, `save_state`, `load_state`, `run_task_loop`, `resume_task_loop`
-- [ ] `utils.py` implements `call_llm` (provider-agnostic), `parse_json_robust`, `retry`, `batch`, `dedupe_by`, `flatten`
-- [ ] `examples/simple_usage.py` runs without modification (with env vars set)
-- [ ] `examples/agentic_usage.py` demonstrates state save/load and produces `.tac_state/`
-- [ ] `prompts/system.md` < 2,000 tokens, includes function table + 2 code examples
-- [ ] `SKILL.md` < 500 lines, has frontmatter, lists all public functions
-- [ ] `requirements.txt` pins all direct dependencies
+- [ ] `<task_name>_sdk/__init__.py` exports `core`, `llm`, `orchestrate`, `utils` submodules (`__all__`)
+- [ ] Every public function in `core.py` and `llm.py` has full parameter + return type hints and docstrings
+- [ ] Every LLM-calling function in `llm.py` references a module-level `_PROMPT_*` constant and has a graceful `*_many()` batch variant
+- [ ] `orchestrate.py` passes real `TaskState` JSON roundtrip persistence (`tmp.replace()`)
+- [ ] `utils.py` supports Anthropic, OpenAI Responses API (and `OPENAI_BASE_URL`), and Gemini (`google-genai`), never swallows `LLMConfigError`, and safely skips `ThinkingBlock`
+- [ ] `pyproject.toml` (`uv` / `pip`) and `requirements.txt` declare modern dependency bounds
+- [ ] `validate_sdk.py <path> --strict` passes all checks
+- [ ] Consumer `SKILL.md` is <500 lines with valid YAML frontmatter and zero broken fences or unescaped table pipes
 
 ---
 
-## Reference Files
+## Reference Files & Scripts
 
-| File | When to Read |
-|------|-------------|
-| `references/pattern-theory.md` | **Before starting** — TaC pattern theory, domain taxonomy, failure modes |
-| `references/sdk-design.md` | **Before implementing** — naming, prompts, state management, testing |
-| `references/skill-output-template.md` | **Before Step 6** — template + rules for the consumer SKILL.md |
-
-## Scripts
-
-| Script | Usage |
-|--------|-------|
-| `scripts/scaffold_sdk.py <name>` | Scaffold the full SDK folder with placeholder files |
-| `scripts/validate_sdk.py <path>` | Validate SDK completeness and quality |
-| `scripts/gen_consumer_skill.py <path>` | Introspect SDK and generate the consumer SKILL.md |
+| Path | Purpose |
+|------|---------|
+| [`references/pattern-theory.md`](references/pattern-theory.md) | TaC theory, 2026 ecosystem (Code Mode, PTC, smolagents), sandboxing & safety, domain taxonomy |
+| [`references/sdk-design.md`](references/sdk-design.md) | Naming, dataclasses/Pydantic v2, Structured Outputs, modern `call_llm`, testing fixtures |
+| [`references/skill-output-template.md`](references/skill-output-template.md) | Consumer `SKILL.md` template and design rules |
+| [`scripts/scaffold_sdk.py`](scripts/scaffold_sdk.py) | Scaffold `<task-name>-sdk/` with `<task_name>_sdk/` package, `pyproject.toml`, and working utilities |
+| [`scripts/validate_sdk.py`](scripts/validate_sdk.py) | Import, AST, JSON-roundtrip, frontmatter, and `--strict` quality validator |
+| [`scripts/gen_consumer_skill.py`](scripts/gen_consumer_skill.py) | Introspect SDK modules and generate a clean consumer `SKILL.md` |

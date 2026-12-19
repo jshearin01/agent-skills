@@ -248,8 +248,8 @@ See `references/adr-template.md` for a ready-to-use template.
 
 **Root cause:** Observability is treated as infrastructure, not as a feature. "We'll add monitoring later" — but later never comes until there's a production incident.
 
-**The three pillars and why each matters:**
-- **Logs:** What happened? Structured logs with consistent fields (request ID, user ID, timestamp, outcome, duration) are the foundation of incident debugging
+**The three pillars (standardized via OpenTelemetry / OTel) and why each matters:**
+- **Logs:** What happened? Structured logs with consistent fields (trace/request ID, user ID, timestamp, outcome, duration) are the foundation of incident debugging
 - **Metrics:** Is the system healthy? Business metrics (orders/minute, email deliveries/hour) and technical metrics (error rate, latency P50/P99, queue depth)
 - **Traces:** Why is this slow? Distributed tracing connects a single request across multiple services
 
@@ -273,7 +273,7 @@ If the answer to any of these is "no," observability is incomplete.
 - A refactor that doesn't change behavior breaks 30 tests
 - Tests import and call private methods
 - Tests depend on execution order (state leaks between tests)
-- Tests use fixed timestamps (`2024-01-01`) instead of relative time
+- Tests use fixed timestamps (`2026-01-01`) instead of relative time
 - Mocks are so elaborate they mirror the implementation being tested
 - Every test in a class breaks when you rename a private field
 

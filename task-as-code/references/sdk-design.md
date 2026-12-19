@@ -1,171 +1,112 @@
 # SDK Design Guide for Task as Code
 
 ## Table of Contents
-1. Naming Conventions
-2. Type Conventions
+1. Package Layout & Naming Conventions
+2. Type Conventions & Structured Outputs
 3. Prompt Engineering for SDK Functions
 4. Module Implementation Details
 5. State Management Patterns
 6. Provider-Agnostic LLM Utility
-7. Testing an SDK
+7. Packaging (`pyproject.toml` + `uv`)
+8. Testing an SDK
 
 ---
 
-## 1. Naming Conventions
+## 1. Package Layout & Naming Conventions
 
-### Module Names (fixed)
-- `core.py` — deterministic atomic primitives only; no LLM calls
-- `llm.py` — LLM-powered operations; each function owns one `_PROMPT_*` constant
-- `orchestrate.py` — agentic loop, TaskState, filesystem persistence
-- `utils.py` — shared infrastructure: `call_llm`, `parse_json_robust`, `retry`, `batch`
+### Non-Colliding Package Namespace
+Name the Python package `<task_name>_sdk` (snake_case, e.g., `design_system_sdk`, `market_research_sdk`) rather than a generic `sdk` directory so multiple TaC SDKs can be installed in the same virtual environment without import collisions.
 
-### Function Naming
-All functions use `verb_noun` or `verb_noun_qualifier` patterns.
+### Fixed Module Roles
+- `__init__.py` — exports the four submodules (`core`, `llm`, `orchestrate`, `utils`) via `__all__`
+- `core.py` — deterministic atomic primitives (pure transforms + explicit-timeout I/O; zero LLM calls)
+- `llm.py` — LLM-powered operations; each LLM-calling function owns one module-level `_PROMPT_*` constant
+- `orchestrate.py` — `TaskState`, atomic filesystem persistence, `run_task_loop`, `resume_task_loop`
+- `utils.py` — standalone helpers: `call_llm`, `parse_json_robust`, `retry`, `batch`, `dedupe_by`, `flatten`
 
-**Deterministic (`core.py`):**
-```
-fetch_<resource>(source, limit, ...)     → list[dict]
-filter_<by_criteria>(items, criteria)    → list[dict]
-dedupe_by(items, key)                    → list[dict]
-score_<metric>(item, reference)          → float
-transform_<how>(item, config)            → dict
-segment_<how>(content, max_size)         → list[str]
-rank_by(items, score_fn)                 → list[dict]
-```
+### Function Naming (`verb_noun`)
+- **Deterministic (`core.py`):** `fetch_<resource>`, `filter_<criteria>`, `dedupe_by`, `score_<metric>`, `transform_<how>`, `segment_<how>`, `rank_by`
+- **LLM-powered (`llm.py`):** `extract_<what>`, `classify_<what>`, `generate_<what>`, `summarize_<what>`, `verify_<what>`, `refine_<what>`
+- **Batch variants (`llm.py`):** `<op>_many(items, ..., concurrency=8)` returning `list[Result | None]` aligned 1:1 with `items`
 
-**LLM-powered (`llm.py`):**
-```
-extract_<what>(text, ...)               → ExtractResult | None
-classify_<what>(item, categories, ...)  → ClassifyResult | None
-generate_<what>(spec, ...)              → GenerateResult | None
-summarize_<what>(items, ...)            → str | None
-verify_<what>(claim, evidence, ...)     → VerifyResult | None
-refine_<what>(draft, feedback, ...)     → str | None
-```
-
-**Batch variants (same module as single):**
-```
-extract_<what>_many(items, ...)         → list[ExtractResult | None]
-classify_<what>_many(items, ...)        → list[ClassifyResult | None]
-```
-
-**Avoid:**
-- Generic names: `process()`, `handle()`, `run()` — opaque to the control-plane LLM
-- Noun-only names: `extractor()`, `classifier()` — use verbs
-- Model-leaking names: `call_gpt4()`, `claude_classify()` — SDK must be model-agnostic
-- Abbreviations: `ext_ent()` for `extract_entities()` — clarity over brevity
+Avoid generic names (`process()`, `handle()`), noun-only names (`classifier()`), or provider-leaking names (`call_gpt()`).
 
 ---
 
-## 2. Type Conventions
+## 2. Type Conventions & Structured Outputs
 
-Use simple, JSON-serializable types throughout:
+Use clean, JSON-serializable Python 3.10+ types (`X | Y`, built-in generics `list[...]`, `dict[...]`):
 
+### Option A: Lightweight Dataclasses (Zero Extra Boilerplate)
 ```python
-# Scalars
-str, int, float, bool
+from dataclasses import dataclass
 
-# Collections
-list[str], list[dict[str, Any]], list[T]
-
-# Records (use typed dataclasses for structured results)
 @dataclass
 class ClassifyResult:
     category: str
     confidence: float
     reason: str
-
-# Optionals (LLM calls can fail)
-ClassifyResult | None        # single LLM call
-list[ClassifyResult | None]  # batch; preserves alignment with input list
-
-# Paths
-Path                         # for filesystem operations
-
-# LLM client injection
-client: Any = None           # inject in tests; auto-detect in production
 ```
 
-**Never use:**
-- Pydantic models (adds heavy dependency; dataclasses are sufficient)
-- `Union[X, Y]` syntax (use `X | Y` in Python 3.10+)
-- Opaque `dict` returns without documenting expected keys in the docstring
+### Option B: Pydantic v2 Models + Native Structured Outputs (Recommended for Complex Schemas)
+Because `anthropic`, `openai`, and `google-genai` already require **Pydantic v2** transitively, using `pydantic.BaseModel` adds zero unexpected weight and unlocks native schema-constrained decoding (`client.responses.parse`, Anthropic `output_config`, Gemini `response_schema`) plus runtime validation:
+
+```python
+from pydantic import BaseModel, Field
+
+class ClassifyResult(BaseModel):
+    category: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason: str
+```
+
+**Always use:**
+- Modern union syntax (`ClassifyResult | None`, not `Optional` / `Union`)
+- Complete parameter and return annotations on every public function
+- Explicit `client: Any = None` injection for testability
 
 ---
 
 ## 3. Prompt Engineering for SDK Functions
 
-### The Single-Prompt-Per-Function Rule
-
-Each function in `llm.py` owns exactly **ONE prompt constant** at module level.
-Never build prompts dynamically in function bodies.
+### Single-Prompt-Per-Function Rule
+Each LLM-calling function in `llm.py` references a dedicated module-level `_PROMPT_*` constant — never dynamically concatenated inside the function body.
 
 ```python
-# ✅ CORRECT: One constant, used once
-_PROMPT_EXTRACT_ENTITIES = """\
-Extract all named entities from the text below.
-Return a JSON array: [{{"entity": str, "type": "PERSON|ORG|LOCATION|DATE", "context": str}}]
-If no entities found, return [].
-Text: {text}"""
-
-def extract_entities(text: str, client=None) -> list[EntityResult]:
-    prompt = _PROMPT_EXTRACT_ENTITIES.format(text=text)
-    ...
-
-# ❌ WRONG: Prompt assembled in function body
-def extract_entities(text: str, entity_types=None, client=None):
-    types = entity_types or ["PERSON", "ORG"]
-    prompt = f"Extract {', '.join(types)} from: {text}"  # Dynamic, invisible, hard to tune
-    ...
-```
-
-### Prompt Quality Rules
-
-1. **One instruction** — the prompt does exactly one thing
-2. **Explicit output format** — always specify JSON schema when returning structured data
-3. **Failure handling** — state what to return when the model can't answer
-4. **Concrete example** — include one input/output pair in prompts > 5 lines
-5. **Minimal context** — no preamble, no pleasantries, no "As an AI assistant..."
-6. **Under 300 tokens** — focused prompts get more reliable results than verbose ones
-
-```python
-# ✅ Good prompt: specific, structured, handles failure
 _PROMPT_SCORE_RELEVANCE = """\
 Score the relevance of the item to the goal on a scale of 0.0 to 1.0.
-Return JSON: {{"score": <float>, "reason": "<one sentence>"}}
+Return JSON only: {{"score": <float>, "reason": "<one sentence>"}}
 Return {{"score": 0.0, "reason": "not relevant"}} if clearly unrelated.
 Goal: {goal}
 Item: {item}"""
-
-# ❌ Bad prompt: vague, no format, no failure handling
-_PROMPT_SCORE_RELEVANCE = "How relevant is this item to the goal? Goal: {goal} Item: {item}"
 ```
 
-### Batch Prompts vs. Single Prompts
+**Prompt rules:** one task per prompt, explicit JSON format (or native Structured Output schema), clear fallback behavior, concise (<300 tokens), zero preamble.
 
-**Always** provide both `fn(item)` and `fn_many(items, concurrency)`:
+### Graceful Batch Variants (`*_many`)
+Individual item failures must degrade to `None` instead of crashing the whole batch:
 
 ```python
-def classify_item(item: str, categories: list[str], client=None) -> ClassifyResult | None:
-    """Single-item classification. Use classify_many() for batches > 1."""
-    ...
+from concurrent.futures import ThreadPoolExecutor
 
 def classify_many(
     items: list[str],
     categories: list[str],
     concurrency: int = 8,
-    client=None,
+    client: Any = None,
 ) -> list[ClassifyResult | None]:
-    """Batch classification with thread-pool parallelism.
-    
-    Returns results in the same order as input items.
-    None values indicate individual call failures (others still complete).
-    """
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures = [
-            pool.submit(classify_item, item, categories, client)
-            for item in items
-        ]
+    """Batch-classify items concurrently; returns None for any failed item."""
+    if not items:
+        return []
+
+    def _safe_classify(text: str) -> ClassifyResult | None:
+        try:
+            return classify_item(text, categories, client=client)
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures = [pool.submit(_safe_classify, item) for item in items]
         return [f.result() for f in futures]
 ```
 
@@ -174,127 +115,107 @@ def classify_many(
 ## 4. Module Implementation Details
 
 ### `core.py` Rules
-1. Pure Python + standard library only (no LLM calls, no third-party I/O)
-2. Every function: typed, docstring'd with Args/Returns/Example, idempotent where possible
-3. Collections always returned as `list`, never generators (materialized, inspectable)
-4. I/O functions (HTTP, file) include `timeout` parameter, raise on failure
-5. Sort order is always explicit: don't return "some order"
+1. **Deterministic only — zero LLM calls.** Pure Python transformations plus deterministic I/O (HTTP, file, SQL) are allowed; isolate external I/O clearly so pure functions stay unit-testable without network access.
+2. Every external I/O helper (HTTP/socket/subprocess) **must** accept an explicit `timeout: float = 30.0` and raise descriptive exceptions on failure.
+3. Return materialized `list`s (not lazy generators) so control-plane scripts can inspect `len()`, slice, and serialize cleanly.
+4. Reuse shared helpers like `dedupe_by` from `.utils` instead of duplicating implementations.
+5. Make sort order explicit and deterministic.
 
 ### `llm.py` Rules
-1. All prompts as `_PROMPT_*` constants at module top
-2. Injectable `client: Any = None` parameter (uses `utils.call_llm` default if None)
-3. Returns typed dataclass or `None` — never raw strings from LLM calls
-4. `*_many` variants use `ThreadPoolExecutor` for synchronous batching
-5. Graceful degradation: individual item failures return `None`, don't raise
+1. All prompts live at module top as `_PROMPT_*` constants.
+2. Accept injectable `client: Any = None` and forward to `utils.call_llm` (or native Structured Outputs).
+3. Return typed dataclasses / Pydantic models (or `None` on failure) — catch `(KeyError, ValueError, TypeError)` when parsing dicts.
+4. Pair every single-item operation with a resilient `*_many` batch variant (or async `asyncio.gather` + semaphore variant when building async SDKs).
 
 ### `orchestrate.py` Rules
-1. `TaskState` must round-trip through `json.dumps(dataclasses.asdict(state))` without error
-2. `save_state` writes atomically: write `.tmp`, then `rename()` (POSIX atomic)
-3. `run_task_loop` logs every turn to `<state_dir>/<task_id>/turns.jsonl` (append-only)
-4. `resume_task_loop` validates task_id exists before proceeding
-5. The `executor_fn` signature is always `(TaskState) -> TaskState`
-6. The `goal_met_fn` signature is always `(TaskState) -> bool`
+1. `TaskState` must round-trip cleanly through `json.dumps(dataclasses.asdict(state))` and `TaskState(**data)`.
+2. `save_state` writes to a `.tmp` file and commits via `tmp_file.replace(state_file)` (atomic on both POSIX and Windows).
+3. `run_task_loop` appends structured turn records to `<state_dir>/<task_id>/turns.jsonl`.
+4. `executor_fn` signature: `(TaskState) -> TaskState`; `goal_met_fn` signature: `(TaskState) -> bool`.
 
 ### `utils.py` Rules
-1. `call_llm` is provider-agnostic: detects from environment (see §6)
-2. `parse_json_robust` tries: direct parse → strip markdown fences → find JSON in text
-3. `retry` uses exponential backoff with jitter: `base * 2^attempt + random(0, base)`
-4. All utilities are importable standalone — no dependencies on other SDK modules
-5. No module-level state; no singletons that break testing
+1. Standalone module — zero imports from `core`, `llm`, or `orchestrate`.
+2. `call_llm` is provider-agnostic (Anthropic, OpenAI Responses API + `OPENAI_BASE_URL`, Gemini `google-genai`) and **re-raises `LLMConfigError`** instead of swallowing configuration errors.
+3. `parse_json_robust` decodes from the **earliest valid `{` or `[`** (so JSON arrays like `[{"a": 1}]` parse as `list`, not `{"a": 1}`).
+4. `retry` validates `attempts >= 1` and applies exponential backoff with jitter.
 
 ---
 
 ## 5. State Management Patterns
 
-### TaskState Design
-
 ```python
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+import dataclasses
+import json
+
+DOMAIN_NAME = "example-domain"
+
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
 @dataclass
 class TaskState:
-    task_id: str            # UUID4, auto-generated
-    goal: str               # Natural language task description
-    domain: str             # SDK domain name (e.g., "design-system")
-    turn: int = 0           # Current turn number (0-indexed)
-    status: str = "running" # running | completed | incomplete | failed
-    results: list[dict] = field(default_factory=list)  # Accumulated output
-    visited: list[str] = field(default_factory=list)   # Processed IDs (dedup)
-    metadata: dict = field(default_factory=dict)        # Domain-specific extras
+    task_id: str
+    goal: str
+    domain: str = DOMAIN_NAME
+    turn: int = 0
+    status: str = "running"  # running | completed | incomplete | failed
+    results: list[dict] = field(default_factory=list)
+    visited: list[str] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
     created_at: str = field(default_factory=_utcnow)
     updated_at: str = field(default_factory=_utcnow)
-```
 
-**Rules for extending TaskState:**
-- Add domain-specific fields to `metadata`, don't subclass `TaskState`
-- All values in `metadata` must be JSON-serializable
-- `results` items must be dicts (JSON-serializable)
-- `visited` is a dedup guard — append identifiers already processed
-
-### Atomic State Writes
-
-```python
 def save_state(state: TaskState, state_dir: Path) -> Path:
     task_dir = state_dir / state.task_id
     task_dir.mkdir(parents=True, exist_ok=True)
-    
     state_file = task_dir / "state.json"
     tmp_file = task_dir / "state.json.tmp"
-    
-    # Write to temp then rename — atomic on POSIX, near-atomic on Windows
     tmp_file.write_text(
-        json.dumps(dataclasses.asdict(state), indent=2),
+        json.dumps(dataclasses.asdict(state), indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-    tmp_file.rename(state_file)
+    tmp_file.replace(state_file)  # Cross-platform atomic replace (POSIX + Windows)
     return state_file
-```
-
-### Turn Loop Pattern
-
-```python
-def run_task_loop(
-    goal: str,
-    executor_fn: Callable[[TaskState], TaskState],
-    goal_met_fn: Callable[[TaskState], bool],
-    max_turns: int = 10,
-    state_dir: Path = Path(".tac_state"),
-) -> TaskState:
-    state = TaskState(task_id=str(uuid.uuid4()), goal=goal, domain=DOMAIN_NAME)
-    
-    while state.turn < max_turns and not goal_met_fn(state):
-        state = executor_fn(state)          # User-provided executor
-        state.turn += 1
-        state.updated_at = _utcnow()
-        save_state(state, state_dir)        # Persist after EVERY turn
-        _log_turn(state, state_dir)         # Append to turns.jsonl
-    
-    state.status = "completed" if goal_met_fn(state) else "incomplete"
-    save_state(state, state_dir)            # Final status save
-    return state
-
-
-def _log_turn(state: TaskState, state_dir: Path) -> None:
-    log_file = state_dir / state.task_id / "turns.jsonl"
-    with log_file.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({
-            "turn": state.turn,
-            "status": state.status,
-            "result_count": len(state.results),
-            "visited_count": len(state.visited),
-            "timestamp": state.updated_at,
-        }) + "\n")
 ```
 
 ---
 
-## 6. Provider-Agnostic LLM Utility
+## 6. Provider-Agnostic LLM Utility (`utils.py`)
+
+Key 2026 invariants for `call_llm()`:
+- **Configurable model defaults:** Support `TAC_MODEL` (global override) and per-provider overrides (`TAC_ANTHROPIC_MODEL`, `TAC_OPENAI_MODEL`, `TAC_GEMINI_MODEL`) with current defaults (`claude-sonnet-4-6`, `gpt-5-mini`, `gemini-2.5-flash`).
+- **OpenAI Responses API:** Call `client.responses.create(...)` and read `resp.output_text`. Do **not** pass `temperature` unless explicitly specified (`temperature is not None`), so reasoning/GPT-5 models never fail with HTTP 400. Support `OPENAI_BASE_URL` for OpenAI-compatible gateways/local servers.
+- **Anthropic Messages API:** Pass `temperature` only when explicitly specified; extract text safely by iterating content blocks (`b.type == "text"`) so `ThinkingBlock` never crashes `resp.content[0].text`.
+- **Google Gemini (`google-genai`):** Auto-detect `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) and call `client.models.generate_content(...)`.
+- **Never swallow `LLMConfigError`:** Configuration bugs must fail loudly; only transient runtime/API errors return `None`.
 
 ```python
-DEFAULT_MODEL_ANTHROPIC = "claude-sonnet-4-20250514"
-DEFAULT_MODEL_OPENAI = "gpt-4o"
+import os
+import sys
+from typing import Any
+
+DEFAULT_MODEL_ANTHROPIC = os.environ.get("TAC_ANTHROPIC_MODEL", "claude-sonnet-4-6")
+DEFAULT_MODEL_OPENAI = os.environ.get("TAC_OPENAI_MODEL", "gpt-5-mini")
+DEFAULT_MODEL_GEMINI = os.environ.get("TAC_GEMINI_MODEL", "gemini-2.5-flash")
 
 
 class LLMConfigError(RuntimeError):
-    """Raised when no LLM API key is configured."""
+    """Raised when no LLM API key is configured or client type is unsupported."""
+
+
+def _extract_anthropic_text(resp: Any) -> str | None:
+    """Safely extract text from Anthropic responses, skipping ThinkingBlock items."""
+    parts: list[str] = []
+    for block in getattr(resp, "content", []) or []:
+        block_type = getattr(block, "type", None)
+        if block_type == "text" or (block_type is None and hasattr(block, "text")):
+            text = getattr(block, "text", None)
+            if isinstance(text, str):
+                parts.append(text)
+    return "\n".join(parts) if parts else None
 
 
 def call_llm(
@@ -302,43 +223,64 @@ def call_llm(
     model: str | None = None,
     client: Any = None,
     max_tokens: int = 1024,
-    temperature: float = 0.0,
+    temperature: float | None = None,
     system: str | None = None,
 ) -> str | None:
-    """Provider-agnostic LLM call. Returns response text or None on failure."""
+    """Provider-agnostic LLM call supporting Anthropic, OpenAI Responses API, and Gemini."""
     if client is None:
         client = _get_default_client()
-    
+
+    resolved_model = model or os.environ.get("TAC_MODEL")
+
     try:
         module = type(client).__module__.split(".")[0]
-        
+
         if module == "anthropic":
-            kwargs = {
-                "model": model or DEFAULT_MODEL_ANTHROPIC,
+            kwargs: dict[str, Any] = {
+                "model": resolved_model or DEFAULT_MODEL_ANTHROPIC,
                 "max_tokens": max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             }
             if system:
                 kwargs["system"] = system
+            if temperature is not None:
+                kwargs["temperature"] = temperature
             resp = client.messages.create(**kwargs)
-            return resp.content[0].text
-        
+            return _extract_anthropic_text(resp)
+
         elif module == "openai":
-            messages = []
+            kwargs = {
+                "model": resolved_model or DEFAULT_MODEL_OPENAI,
+                "input": prompt,
+                "max_output_tokens": max_tokens,
+            }
             if system:
-                messages.append({"role": "system", "content": system})
-            messages.append({"role": "user", "content": prompt})
-            resp = client.chat.completions.create(
-                model=model or DEFAULT_MODEL_OPENAI,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
+                kwargs["instructions"] = system
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+            resp = client.responses.create(**kwargs)
+            return getattr(resp, "output_text", None)
+
+        elif module == "google":
+            from google.genai import types
+
+            cfg_kwargs: dict[str, Any] = {"max_output_tokens": max_tokens}
+            if system:
+                cfg_kwargs["system_instruction"] = system
+            if temperature is not None:
+                cfg_kwargs["temperature"] = temperature
+            resp = client.models.generate_content(
+                model=resolved_model or DEFAULT_MODEL_GEMINI,
+                contents=prompt,
+                config=types.GenerateContentConfig(**cfg_kwargs),
             )
-            return resp.choices[0].message.content
-        
+            return getattr(resp, "text", None)
+
         else:
-            raise LLMConfigError(f"Unsupported client type: {type(client)}")
-    
+            raise LLMConfigError(f"Unsupported client type: {type(client).__name__}")
+
+    except LLMConfigError:
+        raise
     except Exception as e:
         print(f"[call_llm] Error: {e}", file=sys.stderr)
         return None
@@ -350,83 +292,121 @@ def _get_default_client() -> Any:
         try:
             import anthropic
             return anthropic.Anthropic()
-        except ImportError:
-            raise LLMConfigError(
-                "ANTHROPIC_API_KEY is set but 'anthropic' package not installed. "
-                "Run: pip install anthropic"
-            )
-    
-    if os.environ.get("OPENAI_API_KEY"):
+        except ImportError as exc:
+            raise LLMConfigError("Install 'anthropic' to use ANTHROPIC_API_KEY.") from exc
+
+    if os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENAI_BASE_URL"):
         try:
             import openai
-            return openai.OpenAI()
-        except ImportError:
-            raise LLMConfigError(
-                "OPENAI_API_KEY is set but 'openai' package not installed. "
-                "Run: pip install openai"
-            )
-    
+            base_url = os.environ.get("OPENAI_BASE_URL")
+            return openai.OpenAI(base_url=base_url) if base_url else openai.OpenAI()
+        except ImportError as exc:
+            raise LLMConfigError("Install 'openai' to use OPENAI_API_KEY / OPENAI_BASE_URL.") from exc
+
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        try:
+            from google import genai
+            return genai.Client()
+        except ImportError as exc:
+            raise LLMConfigError("Install 'google-genai' to use GEMINI_API_KEY.") from exc
+
     raise LLMConfigError(
-        "No LLM API key found. Set ANTHROPIC_API_KEY or OPENAI_API_KEY."
+        "No LLM API key found. Set ANTHROPIC_API_KEY, OPENAI_API_KEY (or OPENAI_BASE_URL), or GEMINI_API_KEY."
     )
 ```
 
 ---
 
-## 7. Testing an SDK
+## 7. Packaging (`pyproject.toml` + `uv`)
 
-### Minimal Test Set
+Ship `pyproject.toml` alongside `requirements.txt` so downstream users and sandboxes can install cleanly via `uv sync` or `pip install -e .`:
 
-For each new SDK, write at minimum:
+```toml
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
 
+[project]
+name = "design-system-sdk"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.10.0",
+]
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.49.0"]
+openai = ["openai>=1.70.0"]
+gemini = ["google-genai>=1.0.0"]
+all = ["anthropic>=0.49.0", "openai>=1.70.0", "google-genai>=1.0.0"]
+dev = ["pytest>=8.0.0"]
 ```
+
+---
+
+## 8. Testing an SDK
+
+### Minimal Test Layout
+```text
 tests/
-├── test_core.py         ← Unit tests for each core primitive (mock I/O)
-├── test_llm.py          ← Unit tests for each llm function (mock call_llm)
-├── test_orchestrate.py  ← State roundtrip, loop termination, resume
-├── test_utils.py        ← parse_json_robust, retry, batch, dedupe_by
-└── conftest.py          ← Shared fixtures (temp dirs, mock clients)
+├── test_core.py         ← Unit tests for deterministic primitives (mock external I/O)
+├── test_llm.py          ← Unit tests for llm functions using isolated fake clients
+├── test_orchestrate.py  ← TaskState JSON roundtrip, loop termination, resume
+├── test_utils.py        ← parse_json_robust (objects + arrays), retry, batch, dedupe_by
+└── conftest.py          ← Shared fixtures
 ```
 
-### Key Test Patterns
+### Clean Test Fixtures (Never Mutate `MagicMock.__module__`)
+Mutating `type(MagicMock()).__module__` corrupts every `MagicMock` in the entire pytest process. Instead, define a tiny local fake client class:
 
-**Mocking the LLM in tests:**
 ```python
+from types import SimpleNamespace
+import pytest
+
+
+class _FakeAnthropicClient:
+    __module__ = "anthropic.client"
+
+    def __init__(self, payload: str) -> None:
+        self.messages = SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(
+                content=[
+                    SimpleNamespace(type="thinking", thinking="internal reasoning"),
+                    SimpleNamespace(type="text", text=payload),
+                ]
+            )
+        )
+
+
 @pytest.fixture
-def mock_client(mocker):
-    """Mock LLM client that returns canned responses."""
-    client = mocker.MagicMock()
-    client.messages.create.return_value = MagicMock(
-        content=[MagicMock(text='{"category": "A", "confidence": 0.9, "reason": "test"}')]
-    )
-    type(client).__module__ = MagicMock(return_value="anthropic.Anthropic")
-    return client
+def fake_anthropic_client() -> _FakeAnthropicClient:
+    return _FakeAnthropicClient('{"category": "A", "confidence": 0.9, "reason": "test"}')
 ```
 
-**State roundtrip test:**
+### State Roundtrip Test
 ```python
 def test_state_roundtrip(tmp_path):
-    state = TaskState(task_id="test-123", goal="test goal")
+    state = TaskState(task_id="test-123", goal="test goal", domain="test-domain")
     state.results.append({"id": 1, "data": "value"})
     save_state(state, tmp_path)
     loaded = load_state(tmp_path, "test-123")
+    assert loaded is not None
     assert loaded.task_id == state.task_id
+    assert loaded.domain == "test-domain"
     assert loaded.results == state.results
 ```
 
-**Batch alignment test:**
+### Batch Alignment & Fault-Tolerance Test
 ```python
-def test_classify_many_preserves_order(mock_client):
+def test_classify_many_preserves_order(fake_anthropic_client):
     items = ["item_a", "item_b", "item_c"]
-    results = classify_many(items, ["X", "Y"], client=mock_client)
-    assert len(results) == len(items)  # Always same length as input
+    results = classify_many(items, ["X", "Y"], client=fake_anthropic_client)
+    assert len(results) == len(items)
 ```
 
-### SDK Quality Checklist
-- [ ] `python -c "from sdk import core, llm, orchestrate, utils"` runs without errors
-- [ ] All functions exported from `__init__.py` are callable
-- [ ] `simple_usage.py` runs end-to-end with API key set
-- [ ] `agentic_usage.py` creates `.tac_state/` and writes `state.json`
-- [ ] `validate_sdk.py <path>` reports no errors
-- [ ] Every `_PROMPT_*` constant is used by exactly one function
-- [ ] No hardcoded API keys anywhere in the SDK
+### Quality Checklist
+- [ ] `python3 -c "from <task_name>_sdk import core, llm, orchestrate, utils"` succeeds
+- [ ] `python3 scripts/validate_sdk.py <path> --strict` passes all checks
+- [ ] `examples/simple_usage.py` and `examples/agentic_usage.py` run cleanly
+- [ ] Every `_PROMPT_*` constant is referenced by its LLM function
+- [ ] Zero hardcoded API keys or unsandboxed `eval`/`exec` calls

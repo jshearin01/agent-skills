@@ -2,6 +2,8 @@
 
 Eight distinct aesthetic frameworks for SaaS design. Each is a complete, opinionated system — not a mood board. Read this file when the user needs visual direction, wants something distinctive, or asks for help establishing a design aesthetic.
 
+> **Token & Modern CSS Alignment:** The palettes below show concise conceptual variables. When generating production tokens via `scripts/token_generator.py`, every color maps to the canonical `--color-*` semantic namespace in `references/design-tokens.md` (with `color-mix(in oklch, ...)`, valid light/dark blocks, Tailwind v4 `@theme`, and W3C DTCG 1.0 JSON). For dark presets (**Dark Terminal**, **Soft Computational**, **Premium Enterprise**), rely on crisp 1px borders, calibrated contrast (`>= 4.5:1`), and real data density — never neon glow blobs, pulsing AI badges, or generic mono-eyebrow bentos.
+
 ## Table of Contents
 1. [Warm Editorial](#1-warm-editorial)
 2. [Dark Terminal / Developer Aesthetic](#2-dark-terminal--developer-aesthetic)

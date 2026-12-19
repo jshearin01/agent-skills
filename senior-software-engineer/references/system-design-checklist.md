@@ -65,7 +65,8 @@ Before declaring a system production-ready.
 - [ ] Data validation at every entry point (don't trust external inputs)
 
 ### Observability
-- [ ] Structured logs with: request ID, user ID, operation, outcome, duration
+- [ ] Instrumented with **OpenTelemetry (OTel)** SDKs for vendor-neutral logs, metrics, and distributed traces (W3C Trace Context propagation)
+- [ ] Structured logs with: trace/request ID, user ID, operation, outcome, duration
 - [ ] Health check endpoint returning meaningful status
 - [ ] Key business metrics instrumented (what does "working" look like as a number?)
 - [ ] Alerting configured on user-visible symptoms (not just CPU/memory)
@@ -166,7 +167,7 @@ Microservices only deliver team scaling benefits when these properties are prese
 - Resources are nouns (`/users`, `/orders/123`), not verbs (`/getUser`, `/createOrder`)
 - Use HTTP methods semantically: GET (read), POST (create), PUT/PATCH (update), DELETE (delete)
 - Return appropriate status codes: 200 OK, 201 Created, 400 Bad Request, 401 Unauthorized, 403 Forbidden, 404 Not Found, 422 Unprocessable, 500 Server Error
-- Errors return structured bodies: `{"error": "validation_failed", "message": "email is required", "field": "email"}`
+- Errors return **RFC 9457 (`application/problem+json`)** structured bodies: `{"type": "https://api.example.com/errors/validation", "title": "Validation Failed", "status": 422, "detail": "email is required", "field": "email"}`
 - Paginate list endpoints: `{"data": [...], "cursor": "...", "has_more": true}`
 
 ### Versioning
@@ -179,8 +180,11 @@ Microservices only deliver team scaling benefits when these properties are prese
 
 **Breaking (requires versioning):** Removing fields, renaming fields, changing field types, changing HTTP method or path, removing enum values
 
-### Contract Testing
-If you own an API consumed by others, contract tests (consumer-driven) are the best way to catch breaking changes before they reach production. Libraries: Pact (most languages), Dredd.
+### Contract Testing & API Spec Verification
+If you own an API consumed by others, automate contract verification before breaking changes reach production:
+- **OpenAPI 3.1:** Lint specs with **Spectral**, mock/validate with **Prism**, and fuzz/property-test implementations against the spec with **Schemathesis**.
+- **Protobuf / gRPC:** Enforce wire and source compatibility with **Buf** (`buf breaking`).
+- **Consumer-driven contracts:** Use **Pact** when multiple internal teams need explicit consumer/provider contract verification.
 
 ---
 
@@ -248,16 +252,29 @@ CREATE TABLE idempotency_keys (
 **Minimum viable implementation:**
 
 ```python
-def feature_enabled(feature_name: str, user_id: str = None) -> bool:
+import hashlib
+
+
+def feature_enabled(feature_name: str, user_id: str | None = None) -> bool:
     config = get_feature_config(feature_name)
     if not config.enabled:
         return False
     if config.rollout_pct == 100:
         return True
     if user_id:
-        # Consistent bucketing: same user always gets same result
-        return (hash(f"{feature_name}:{user_id}") % 100) < config.rollout_pct
+        # Deterministic bucketing across processes/restarts (NEVER use Python's
+        # built-in hash(), which is salted per process via PYTHONHASHSEED)
+        digest = hashlib.sha256(f"{feature_name}:{user_id}".encode("utf-8")).digest()
+        bucket = int.from_bytes(digest[:4], "big") % 100
+        return bucket < config.rollout_pct
     return False
 ```
 
-Flag state should be queryable without a deployment. Store flags in a database or a service like LaunchDarkly, not in code constants.
+Flag state should be queryable without a deployment. Store flags in a database or feature-flag platform (LaunchDarkly, Flagsmith, Unleash) behind the vendor-neutral **OpenFeature** SDK so you can swap providers without rewriting call sites.
+
+---
+
+### Transactional Outbox & Durable Execution
+**When:** Publishing events reliably after a database write, or orchestrating multi-step workflows across unreliable services/APIs without losing state on crash.
+- **Transactional Outbox:** Write domain state and an `outbox_events` row in the **same local database transaction**, then relay outbox rows to your broker (via CDC like Debezium or a polling publisher) with idempotent consumers. Eliminates the dual-write failure mode where the DB commits but the broker publish fails.
+- **Durable Execution:** For multi-step workflows, long-running sagas, retries across hours/days, or human-in-the-loop approvals, prefer a durable execution engine (**Temporal** or **Restate**) over fragile ad-hoc cron jobs and homegrown state machines.

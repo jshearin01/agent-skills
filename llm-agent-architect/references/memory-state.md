@@ -28,17 +28,60 @@ What the LLM sees:           What actually needs to persist:
 - **What:** The active context window during a single agent run
 - **Where:** The LLM's input prompt itself
 - **Lifetime:** Single conversation or task session
-- **Size limit:** Context window size (~128K–200K tokens)
-- **Management:** Summarization, filtering, selective retention
+- **Raw window vs. effective context:** Frontier models support **200K–1M+ tokens**, but **effective context** is much smaller than the raw limit. As irrelevant tool outputs, dead ends, and stale turns accumulate, **context rot** degrades instruction following, reasoning accuracy, and needle retrieval ("lost in the middle").
+- **Management:** Prompt caching, tool-result clearing, compaction/summarization, and filesystem-as-working-memory
 
 ### Long-Term Memory (LTM)
 Three biologically-inspired types:
 
 | Type | What It Stores | Example | Storage |
 |------|---------------|---------|---------|
-| **Episodic** | Specific past interactions and events | "Last time user X asked about Y, we resolved it by Z" | Vector DB (conversation summaries) |
-| **Semantic** | General facts, world knowledge, domain info | User preferences, organizational policies, domain ontologies | Vector DB + structured DB |
-| **Procedural** | How to do things, skills, SOPs | Agent instructions, validated workflows, successful patterns | System prompts, tool schemas, retrieval |
+| **Episodic** | Specific past interactions and events | "Last time user X asked about Y, we resolved it by Z" | Vector DB + metadata / structured logs |
+| **Semantic** | General facts, world knowledge, domain info | User preferences, organizational policies, domain ontologies | Vector DB + relational/graph DB |
+| **Procedural** | How to do things, skills, SOPs | Agent instructions (`AGENTS.md`), open **Agent Skills (`SKILL.md`)**, validated workflows | Versioned repo files or prompt/skill registry |
+
+---
+
+## Context Engineering: Prompt Caching, Compaction & Filesystem Memory
+
+Modern agent harnesses optimize for **effective context quality** and **cache economics**, not just avoiding hard token overflow.
+
+### 1. Prompt Caching (50–90% Input Cost Savings)
+In multi-turn agent loops, 80–95% of input tokens are repeated prefix tokens (system instructions, tool schemas, shared repo/doc context, prior turns). Prompt caching slashes both cost (50–90% discount on cached reads) and time-to-first-token (TTFT):
+
+```
+┌───────────────────────────────────────────────────────────┐
+│ IMMUTABLE PREFIX (Cacheable across turns & sessions)      │
+│  1. System / developer instructions                       │
+│  2. Static tool definitions (fixed order, no mid-loop     │
+│     additions/removals that bust the cache)               │
+│  3. Static reference docs / repository overview           │
+├───────────────────────────────────────────────────────────┤
+│ APPEND-ONLY CONVERSATION PREFIX (Cached incrementally)    │
+│  4. Prior turns + tool calls + tool results               │
+├───────────────────────────────────────────────────────────┤
+│ DYNAMIC SUFFIX (Uncached — changes each call)             │
+│  5. Current timestamp, ephemeral runtime state, user turn │
+└───────────────────────────────────────────────────────────┘
+```
+
+**Cache-busting anti-patterns to avoid:**
+- Putting dynamic timestamps, random request IDs, or rapidly mutating state at the top of the system prompt
+- Reordering or dynamically mutating tool definitions every turn (use **deferred tool search** instead so the static tool-search schema stays cached)
+- Rewriting earlier messages mid-loop when append-only history would preserve cache hits (only compact when the context genuinely needs pruning)
+
+### 2. Tool-Result Clearing & Context Compaction
+Tool calls (large file reads, search dumps, test logs, HTML pages) are the #1 driver of context rot.
+
+1. **Tool-result clearing (cheapest, lowest loss):** Replace old, bulky tool outputs from completed steps with compact placeholders (e.g., `[Cleared: read_file('src/app.py') — 420 lines, already processed]`) while preserving the tool call name, arguments, and agent reasoning.
+2. **Structured compaction:** When active context exceeds your effective-context threshold (e.g., 40–60% of a 200K window or a task-specific token ceiling), summarize older turns into a structured handoff block (decisions made, files modified, open blockers, verified facts, next steps) and keep recent turns verbatim.
+3. **Sub-agent context isolation:** Offload noisy exploration (log scanning, codebase search, multi-page web research) to a sub-agent that returns only a distilled summary + file references.
+
+### 3. Filesystem-as-Working-Memory
+Instead of holding large intermediate artifacts, plans, or raw tool outputs in the prompt:
+- Write plans (`plan.md`), structured progress checklists (`feature_list.json` / `tasks.json`), scratch notes, and large tool outputs (>2K tokens) to the workspace or object storage.
+- Keep only compact pointers (file path, line range, byte size, 2-line summary) in the conversation context.
+- Let the agent re-read specific slices (`sed`, `rg`, line-range `view_file`) on demand. This gives virtually unbounded working memory without context rot and survives session restarts.
 
 ---
 
@@ -46,21 +89,20 @@ Three biologically-inspired types:
 
 ```
                         ┌─────────────────┐
-                        │  Context Window  │  ← Working Memory (active)
+                        │  Context Window  │  ← Working Memory (lean, cached)
                         │  (STM)          │
                         └────────┬────────┘
-                                 │ inject/retrieve
-              ┌──────────────────┼──────────────────┐
-              ▼                  ▼                  ▼
-    ┌──────────────┐   ┌──────────────┐   ┌──────────────────┐
-    │  Recall Store│   │ Archival     │   │  Procedural      │
-    │  (Episodic)  │   │ Store        │   │  Memory          │
-    │  Recent      │   │ (Semantic)   │   │  (System prompts │
-    │  conversations│   │ Long-term    │   │  + tool schemas) │
-    │  + summaries │   │ knowledge    │   └──────────────────┘
-    └──────────────┘   └──────────────┘
-    Key-value or        Vector DB           Versioned files
-    structured DB       with metadata       or prompt registry
+                                 │ inject / read on demand
+        ┌────────────────────────┼────────────────────────┬────────────────────┐
+        ▼                        ▼                        ▼                    ▼
+┌──────────────┐       ┌──────────────┐       ┌──────────────────┐   ┌──────────────────┐
+│  Workspace / │       │  Recall Store│       │ Archival Store   │   │  Procedural      │
+│  Filesystem  │       │  (Episodic)  │       │ (Semantic)       │   │  Memory          │
+│  Plans, logs │       │  Recent runs │       │ Long-term facts  │   │  AGENTS.md,      │
+│  & artifacts │       │  + summaries │       │ & user prefs     │   │  Agent Skills    │
+└──────────────┘       └──────────────┘       └──────────────────┘   └──────────────────┘
+Local sandbox /        Key-value or           Vector DB +            Versioned files
+object storage         structured DB          metadata / graph       (progressive load)
 ```
 
 ---
@@ -103,13 +145,19 @@ manager = MemoryManager(
 updated = manager.process(new_conversation, existing_memories)
 ```
 
-### 4. Compress (Summarize)
-When context grows too long, compress older content while preserving essential information.
+### 4. Compress (Compact / Summarize)
+When working context grows past its effective threshold, clear stale tool results first, then compact older turns while preserving essential decisions and open questions.
 ```python
-if token_count(context) > COMPRESSION_THRESHOLD:
+if token_count(context) > COMPACTION_THRESHOLD:
+    context = clear_stale_tool_results(context, keep_recent_turns=4)
+
+if token_count(context) > COMPACTION_THRESHOLD:
     summary = llm.summarize(
         content=context[:-RECENT_N_MESSAGES],
-        instructions="Preserve all decisions, open questions, and key facts. Compress background context."
+        instructions=(
+            "Preserve all decisions, verified facts, modified file paths, "
+            "open questions, and constraints. Drop raw logs and dead ends."
+        ),
     )
     context = [summary_message(summary)] + context[-RECENT_N_MESSAGES:]
 ```
@@ -119,70 +167,75 @@ Active forgetting prevents catastrophic interference from stale or incorrect mem
 ```python
 def prune_memories(memories, max_age_days=90, relevance_threshold=0.3):
     """Remove old, low-relevance, or contradicted memories."""
-    return [m for m in memories 
-            if m.age_days < max_age_days 
-            and m.relevance_score > relevance_threshold
-            and not m.is_contradicted]
+    return [
+        m for m in memories
+        if m.age_days < max_age_days
+        and m.relevance_score > relevance_threshold
+        and not m.is_contradicted
+    ]
 ```
+
+**Memory security note:** Treat untrusted user/web/document content carefully before writing to long-term memory to prevent **memory poisoning** (persistent prompt injection stored in LTM and re-triggered on future sessions). Validate, provenance-tag, and scope memories by tenant/user/role.
 
 ---
 
 ## STM Management Strategies
 
-### Strategy A: Full History (Simple, Expensive)
-Pass the complete conversation history to the LLM every time.
-- **Use when:** Conversations are short (<50 turns), context window is large, simplicity matters
-- **Problem:** Context grows linearly; cost and latency grow with it
+### Strategy A: Append-Only + Prompt Caching (Short-to-Medium Runs)
+Pass the conversation history append-only so provider prompt caches hit on every turn.
+- **Use when:** Sessions stay within your effective-context threshold (e.g., <60K–100K tokens)
+- **Benefit:** Minimal latency and 50–90% lower input cost via cache hits
 
-### Strategy B: Sliding Window
-Keep only the last N messages.
-- **Use when:** Older context is truly irrelevant
-- **Problem:** Loses important early-conversation information
+### Strategy B: Tool-Result Clearing + Sliding Window
+Keep recent messages verbatim and strip bulky historical tool outputs.
+- **Use when:** Heavy tool-calling agents (search, file reads, log queries)
+- **Benefit:** Removes the highest-noise tokens with minimal loss of reasoning continuity
 
-### Strategy C: Summarization Compression (Recommended)
-Periodically compress older messages into a running summary; keep recent messages verbatim.
+### Strategy C: Structured Compaction + Filesystem Offloading (Recommended for Long Runs)
+Write large artifacts and structured progress state to disk/storage; periodically compact older turns into a structured checkpoint summary.
 ```
-[Full summary of turns 1–40] + [Verbatim turns 41–50]
+[Cached static prefix] + [Structured compaction summary of turns 1–40] + [Verbatim turns 41–50]
 ```
-- **Use when:** Long conversations where both early context and recent context matter
-- **Trigger compression at:** ~70–80% of context budget (before overflow)
+- **Use when:** Long-horizon coding, research, or multi-step operational workflows
+- **Trigger compaction at:** Effective-context threshold (typically 40–60% of a 200K window, or well before latency/quality degrades on 1M-token models)
 
-### Strategy D: Selective Retention
-The agent explicitly decides what to keep in context (via tool calls like `remember_this`).
-- **Use when:** The agent is capable of judging relevance; high-stakes or long-horizon tasks
-- **Challenge:** Requires the agent to be reliable at self-assessment
+### Strategy D: Selective Agent-Managed Memory
+The agent explicitly reads/writes notes or memory entries (via file tools or memory tools like `remember_this`).
+- **Use when:** Long-horizon autonomous agents with clear verification loops
+- **Challenge:** Combine with deterministic checkpointing so the agent cannot forget to save critical state
 
 ---
 
 ## LTM: Hot Path vs. Background Memory Formation
 
 **Hot path (explicit/synchronous):** Agent writes to memory during the task via tool calls.
-- Lower latency for the current task (no batch lag)
+- Immediate availability for the current session
 - More selective — agent decides what matters
-- Risk: Adds tool call overhead to active tasks; agent may misjudge importance
+- Risk: Adds tool call overhead and latency; agent may misjudge importance
 
-**Background (implicit/asynchronous):** A background process analyzes conversations after they end and extracts memories.
-- Higher recall — systematic, not dependent on agent judgment
-- No overhead during active tasks
-- Lag before memories are available
+**Background (implicit/asynchronous):** A background worker analyzes completed conversations/traces and extracts consolidated memories.
+- Higher recall — systematic, not dependent on in-loop agent judgment
+- Zero latency overhead during active turns
+- Small lag before memories appear in subsequent sessions
 
-**Recommended:** Use background memory formation for most cases. Reserve hot-path writes for time-critical, high-importance information (e.g., user explicitly says "remember this for next time").
+**Recommended:** Use background extraction for routine episodic/semantic memories. Reserve hot-path writes for explicit user instructions ("always format reports as CSV") and durable task checkpoints.
 
 ---
 
-## Episodic → Semantic Consolidation
+## Episodic → Semantic → Procedural Consolidation
 
-The hallmark of learning systems: convert specific experiences (episodic) into general principles (semantic).
+The hallmark of improving agent systems: convert specific experiences (episodic) into general facts (semantic) and reusable workflows (procedural).
 
 ```
 Episodic: "On Task #1234, approach X worked for user type A"
 Episodic: "On Task #5678, approach X worked for user type A"
 Episodic: "On Task #9012, approach X worked for user type A"
-         ↓ Background consolidation process
-Semantic: "For user type A tasks, approach X is the reliable strategy"
+         ↓ Background consolidation + human/eval review
+Semantic:   "For user type A tasks, approach X is the reliable strategy"
+Procedural: Promoted into a versioned Agent Skill (SKILL.md) or runbook
 ```
 
-This is how SOPs, best-practice libraries, and reusable agent skills should be built — not manually, but by having the system extract patterns from its own operational history.
+Always gate procedural updates with offline evals or human review so a single lucky or poisoned trajectory does not corrupt production instructions.
 
 ---
 
@@ -190,79 +243,83 @@ This is how SOPs, best-practice libraries, and reusable agent skills should be b
 
 When multiple agents need to share state:
 
-**Pattern 1: Shared External Store**
-All agents read/write to the same external store (vector DB + structured DB). Works well but requires conflict resolution for concurrent writes.
+**Pattern 1: Shared External Store / Workspace**
+All agents read/write to a shared database or workspace. Requires clear file/key ownership or concurrency control (optimistic locking / separate `git worktrees` for coding agents).
 
 **Pattern 2: Hierarchical Memory**
-Orchestrator maintains strategic memory (goals, plan state). Workers maintain task-specific memory. Orchestrator aggregates worker summaries.
+Orchestrator maintains strategic memory (goals, plan state, acceptance criteria). Workers maintain isolated task-specific contexts and write outputs to referenced artifacts.
 
-**Pattern 3: Memory Broadcasting**
-When one agent learns something important, a publish-subscribe system notifies other agents who might benefit.
+**Pattern 3: Event / Pub-Sub Memory**
+Agents emit typed events (artifact created, blocker discovered, approval granted) consumed by downstream workers or durable workflows.
 
 **Required for all shared memory systems:**
-- Namespacing by agent role and task ID to prevent cross-contamination
-- Access control: agents only see memory relevant to their role
-- Write conflict resolution (last-write-wins for non-critical; human review for critical)
+- Strict tenant, user, agent-role, and task-ID namespacing
+- Least-privilege read/write access control per role
+- Provenance tracking (who wrote the memory and from what source) to defend against memory poisoning
+- Conflict resolution (optimistic concurrency / versioned writes; human review for critical state)
 
 ---
 
-## State Management for Long-Running Tasks
+## State Management & Durable Execution for Long-Running Tasks
 
-Tasks that span multiple agent sessions need explicit state checkpointing.
+Tasks that span minutes, hours, or multi-day human approvals should not rely on fragile in-memory loops. Use **durable execution** (Temporal, Restate, Cloudflare Workflows / Durable Objects, or checkpointed graph engines like LangGraph checkpointers) so every LLM call and tool step is durably journaled and resumable after crashes or pauses.
 
 **State object pattern:**
 ```python
+from dataclasses import dataclass, field
+from datetime import datetime
+
 @dataclass
 class TaskState:
     task_id: str
+    status: str  # pending, in_progress, waiting_approval, complete, failed
     schema_version: str = "1.0.0"
-    status: str  # pending, in_progress, blocked, complete, failed
-    
+
     # Progress tracking
-    completed_steps: List[str]
-    current_step: str
-    remaining_steps: List[str]
-    
-    # Results accumulation
-    artifacts: Dict[str, str]  # key → storage reference (not content)
-    
+    completed_steps: list[str] = field(default_factory=list)
+    current_step: str = ""
+    remaining_steps: list[str] = field(default_factory=list)
+
+    # Results accumulation (references, not raw blobs)
+    artifacts: dict[str, str] = field(default_factory=dict)  # key -> URI / file path
+
     # Context for resumption
-    last_checkpoint_summary: str  # compressed context for resuming
-    
+    last_checkpoint_summary: str = ""  # compact resumption context
+
     # Metadata
-    created_at: datetime
-    last_updated: datetime
-    error_log: List[str]
+    created_at: datetime | None = None
+    last_updated: datetime | None = None
+    error_log: list[str] = field(default_factory=list)
 ```
 
 **Checkpointing rules:**
-- Checkpoint after every significant step (not every tool call)
-- Store artifacts by reference (URL or ID), not by value
-- Include a compressed "resumption summary" — the essential context needed to continue
-- Checkpoint before any human-in-the-loop gate (state survives if human takes days to respond)
+- Persist state after every side-effectful step or durable activity boundary
+- Pair durable replay with **idempotency keys** on write tools so retries never duplicate external side effects
+- Store large artifacts by reference (URI or file path), never inline in state JSON
+- Checkpoint before every human-in-the-loop gate so workflows can sleep for hours or days at zero compute cost
 
 ---
 
 ## Context Window Budget Planning
 
-Explicitly allocate your context window before writing any agent:
+Modern models provide 200K–1M+ raw tokens, so budget for **effective context** and **cache stability**, not merely staying under the hard API limit:
 
 ```
-Example 128K token budget allocation:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-System prompt:              3,000 tokens  (2.3%)
-Current task description:   1,000 tokens  (0.8%)
-Injected memories (LTM):    5,000 tokens  (3.9%)
-RAG context (retrieved):    8,000 tokens  (6.3%)
-Conversation history (STM): 10,000 tokens (7.8%)
-Tool call history:          5,000 tokens  (3.9%)
-Output buffer:              2,000 tokens  (1.6%)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Total used:                 34,000 tokens (26.6%)
-Remaining headroom:         94,000 tokens (safety buffer)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Note: Design to stay under 30% for most tasks;
-use more only when the task truly requires it.
+Example working-context budget (on a 200K–1M token model):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[Cached Static Prefix]
+  System / developer prompt:       2,000–4,000 tokens
+  Core tool schemas (+ search):    2,000–5,000 tokens
+  Loaded Agent Skills (on demand): 1,500–4,000 tokens
+[Dynamic Working Context]
+  Current task + plan pointer:     1,000–2,000 tokens
+  Injected LTM / retrieved slices: 4,000–12,000 tokens
+  Active conversation + tool I/O:  15,000–40,000 tokens (clear stale tool outputs)
+  Reasoning + output headroom:     8,000–32,000 tokens (higher for thinking models)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Target active working set:         ~35K–80K tokens (compact before quality drops)
+Raw model capacity:                200K–1M+ tokens (reserve for true long-doc tasks)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
 ---
@@ -271,9 +328,11 @@ use more only when the task truly requires it.
 
 | Anti-Pattern | Problem | Fix |
 |-------------|---------|-----|
-| Naive "add-all" memory | Grows unbounded, contradictions accumulate, performance degrades | Implement pruning + consolidation |
-| Stuffing everything into context | Context bloat, "lost in the middle" degradation | Selective retrieval; inject only relevant memories |
-| No LTM for long-horizon tasks | Agent starts from scratch each session | Implement episodic + semantic stores |
-| Storing content, not references | Context explodes with artifact content | Store artifacts externally; pass references |
-| No compression trigger | Agents hit context limits mid-task | Set compression threshold at 70–80% of budget |
-| Single shared memory for all agents | Role contamination, security issues | Namespace memory by agent role and task |
+| Assuming 1M context = no context engineering | Context rot, rising latency, higher cost, degraded recall | Manage effective context via tool clearing, compaction, and file offloading |
+| Mutating prompt prefix every turn | Destroys prompt cache (5–10x higher input cost) | Keep system prompt + tool definitions static; append dynamic info at suffix |
+| Naive "add-all" LTM | Contradictions accumulate, retrieval noise spikes | Consolidate, prune, and provenance-tag memories |
+| Unvalidated writes to LTM from external data | Persistent memory poisoning / indirect prompt injection | Sanitize, scope by trust boundary, and separate user data from instructions |
+| Storing raw blobs in state or prompts | Context bloat and slow serialization | Store artifacts on disk/object storage; pass compact references |
+| In-memory loops for multi-hour/HITL tasks | Process crash loses state or replays side effects | Use durable execution + idempotent tool calls |
+| Single shared memory across roles/tenants | Role contamination and cross-tenant data leaks | Namespace strictly by tenant, user, role, and task ID |
+

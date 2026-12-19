@@ -3,28 +3,22 @@
 Generate a consumer SKILL.md from a Task as Code (TaC) SDK folder.
 
 Introspects the SDK's Python modules to extract:
-  - Public function names, signatures, and docstrings
+  - Package name (<task_name>_sdk or sdk)
+  - Public sync & async function names, full signatures, and docstrings
   - Prompt constant names (from llm.py)
-  - Result type names (dataclasses in llm.py)
-  - Module organization
 
-Then generates a consumer SKILL.md that can teach any control-plane LLM to
-orchestrate the SDK effectively.
+Then generates a consumer SKILL.md that teaches any control-plane LLM to
+orchestrate the SDK using its actual introspected functions.
 
 Usage:
-    python gen_consumer_skill.py <path-to-sdk>
-    python gen_consumer_skill.py design-system-sdk/
-    python gen_consumer_skill.py ./my-sdks/web-research-sdk/ --output custom-skill.md
-
-The generated SKILL.md is written to <sdk-path>/SKILL.md by default.
-Review and edit the output — especially the description frontmatter and examples.
+    python3 gen_consumer_skill.py <path-to-sdk> [--output custom-skill.md]
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import sys
-import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,7 +34,8 @@ class FunctionInfo:
     args: list[str]
     return_type: str
     docstring: str
-    first_line: str  # First line of docstring only
+    first_line: str
+    is_async: bool = False
 
 
 @dataclass
@@ -48,41 +43,52 @@ class ModuleInfo:
     name: str
     functions: list[FunctionInfo]
     prompt_constants: list[str]
-    result_types: list[str]
 
 
 # ---------------------------------------------------------------------------
-# AST Introspection
+# Helpers & AST Introspection
 # ---------------------------------------------------------------------------
+
+def detect_package_name(sdk_path: Path) -> str:
+    """Detect the Python package directory inside an SDK root (<task>_sdk or sdk)."""
+    candidates: list[Path] = []
+    for child in sorted(sdk_path.iterdir()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        if child.name in ("examples", "prompts", "tests", "__pycache__"):
+            continue
+        if (child / "__init__.py").exists():
+            candidates.append(child)
+
+    for cand in candidates:
+        if cand.name.endswith("_sdk") and (cand / "core.py").exists():
+            return cand.name
+    for cand in candidates:
+        if cand.name == "sdk":
+            return cand.name
+    for cand in candidates:
+        if (cand / "core.py").exists() or (cand / "orchestrate.py").exists():
+            return cand.name
+    return candidates[0].name if candidates else "sdk"
+
+
+def _escape_md_cell(text: str) -> str:
+    """Escape pipe characters and newlines so Markdown tables never corrupt."""
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").strip()
+
 
 def _get_annotation_str(node: ast.expr | None) -> str:
     """Convert an AST annotation node to a string representation."""
     if node is None:
         return ""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Constant):
-        return repr(node.value)
-    if isinstance(node, ast.Attribute):
-        return f"{_get_annotation_str(node.value)}.{node.attr}"
-    if isinstance(node, ast.Subscript):
-        return f"{_get_annotation_str(node.value)}[{_get_annotation_str(node.slice)}]"
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return f"{_get_annotation_str(node.left)} | {_get_annotation_str(node.right)}"
-    if isinstance(node, ast.Tuple):
-        return ", ".join(_get_annotation_str(e) for e in node.elts)
-    if isinstance(node, ast.List):
-        inner = ", ".join(_get_annotation_str(e) for e in node.elts)
-        return f"[{inner}]"
-    # Fallback: unparse if available (Python 3.9+)
     try:
         return ast.unparse(node)
-    except AttributeError:
+    except Exception:
         return "..."
 
 
-def _get_docstring(node: ast.FunctionDef) -> str:
-    """Extract docstring from a function node."""
+def _get_docstring(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    """Extract docstring from a sync or async function node."""
     if (
         node.body
         and isinstance(node.body[0], ast.Expr)
@@ -102,70 +108,77 @@ def _first_line(docstring: str) -> str:
     return ""
 
 
-def extract_module_info(path: Path, module_name: str) -> ModuleInfo:
-    """Extract public functions, prompt constants, and result types from a module."""
-    if not path.exists():
-        return ModuleInfo(name=module_name, functions=[], prompt_constants=[], result_types=[])
+def _format_args(args_node: ast.arguments) -> list[str]:
+    """Format positional-only, standard, *args, keyword-only, and **kwargs parameters."""
+    formatted: list[str] = []
 
-    source = path.read_text(encoding="utf-8")
+    def _fmt(arg: ast.arg, prefix: str = "") -> str:
+        ann = _get_annotation_str(arg.annotation) if arg.annotation else ""
+        return f"{prefix}{arg.arg}: {ann}" if ann else f"{prefix}{arg.arg}"
+
+    for arg in args_node.posonlyargs:
+        if arg.arg not in ("self", "cls"):
+            formatted.append(_fmt(arg))
+    if args_node.posonlyargs:
+        formatted.append("/")
+
+    for arg in args_node.args:
+        if arg.arg not in ("self", "cls"):
+            formatted.append(_fmt(arg))
+
+    if args_node.vararg is not None:
+        formatted.append(_fmt(args_node.vararg, "*"))
+    elif args_node.kwonlyargs:
+        formatted.append("*")
+
+    for arg in args_node.kwonlyargs:
+        formatted.append(_fmt(arg))
+
+    if args_node.kwarg is not None:
+        formatted.append(_fmt(args_node.kwarg, "**"))
+
+    return formatted
+
+
+def extract_module_info(path: Path, module_name: str) -> ModuleInfo:
+    """Extract top-level public functions and prompt constants from a module."""
+    if not path.exists():
+        return ModuleInfo(name=module_name, functions=[], prompt_constants=[])
+
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError:
-        return ModuleInfo(name=module_name, functions=[], prompt_constants=[], result_types=[])
+        return ModuleInfo(name=module_name, functions=[], prompt_constants=[])
 
     functions: list[FunctionInfo] = []
     prompt_constants: list[str] = []
-    result_types: list[str] = []
 
-    for node in ast.walk(tree):
-        # Collect _PROMPT_* constants
+    for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id.startswith("_PROMPT_"):
                     prompt_constants.append(target.id)
-
-        # Collect dataclass names (result types)
-        if isinstance(node, ast.ClassDef):
-            is_dataclass = any(
-                (isinstance(d, ast.Name) and d.id == "dataclass") or
-                (isinstance(d, ast.Attribute) and d.attr == "dataclass")
-                for d in node.decorator_list
-            )
-            if is_dataclass:
-                result_types.append(node.name)
-
-    # Collect top-level public functions only
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef):
-            continue
-        if node.name.startswith("_"):
-            continue
-
-        all_args = node.args.args + node.args.kwonlyargs
-        arg_strs = []
-        for arg in all_args:
-            if arg.arg in ("self", "cls"):
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id.startswith("_PROMPT_"):
+                prompt_constants.append(node.target.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("_"):
                 continue
-            ann = _get_annotation_str(arg.annotation) if arg.annotation else ""
-            arg_strs.append(f"{arg.arg}: {ann}" if ann else arg.arg)
-
-        return_type = _get_annotation_str(node.returns)
-        docstring = _get_docstring(node)
-
-        functions.append(FunctionInfo(
-            name=node.name,
-            lineno=node.lineno,
-            args=arg_strs,
-            return_type=return_type,
-            docstring=docstring,
-            first_line=_first_line(docstring),
-        ))
+            docstring = _get_docstring(node)
+            functions.append(FunctionInfo(
+                name=node.name,
+                lineno=node.lineno,
+                args=_format_args(node.args),
+                return_type=_get_annotation_str(node.returns),
+                docstring=docstring,
+                first_line=_first_line(docstring),
+                is_async=isinstance(node, ast.AsyncFunctionDef),
+            ))
 
     return ModuleInfo(
         name=module_name,
         functions=functions,
         prompt_constants=prompt_constants,
-        result_types=result_types,
     )
 
 
@@ -173,216 +186,232 @@ def extract_module_info(path: Path, module_name: str) -> ModuleInfo:
 # SKILL.md Generator
 # ---------------------------------------------------------------------------
 
+def _pick_fn(functions: list[FunctionInfo], predicates: list[str], fallback: str) -> FunctionInfo | None:
+    """Select the first function matching any prefix/substring predicate."""
+    for pred in predicates:
+        for fn in functions:
+            if fn.name.startswith(pred) or pred in fn.name:
+                return fn
+    return functions[0] if functions else None
+
+
+def _build_function_table(module: ModuleInfo) -> str:
+    """Build a valid Markdown table of functions with escaped pipe characters."""
+    if not module.functions:
+        return "_No public functions found — implement this module._"
+
+    rows: list[str] = []
+    for fn in module.functions:
+        args_str = ", ".join(fn.args[:3])
+        if len(fn.args) > 3:
+            args_str += ", ..."
+        prefix = "async " if fn.is_async else ""
+        sig = _escape_md_cell(f"{prefix}{fn.name}({args_str})")
+        ret = _escape_md_cell(fn.return_type or "Any")
+        desc = _escape_md_cell(
+            fn.first_line[:70] + ("..." if len(fn.first_line) > 70 else "")
+        )
+        rows.append(f"| `{sig}` | `{ret}` | {desc} |")
+
+    header = "| Function | Returns | Description |"
+    separator = "|----------|---------|-------------|"
+    return "\n".join([header, separator] + rows)
+
+
 def generate_skill_md(sdk_path: Path) -> str:
     """Generate a consumer SKILL.md by introspecting the SDK modules."""
-    sdk_name = sdk_path.name.replace("-sdk", "")
+    resolved = sdk_path.resolve()
+    pkg = detect_package_name(resolved)
+
+    raw_dir_name = resolved.name
+    sdk_name = raw_dir_name[:-4] if raw_dir_name.endswith("-sdk") else raw_dir_name
+    sdk_name = sdk_name.strip("-_") or pkg.removesuffix("_sdk").replace("_", "-")
     title = sdk_name.replace("-", " ").title()
 
     modules = {
-        mod: extract_module_info(sdk_path / "sdk" / f"{mod}.py", mod)
+        mod: extract_module_info(resolved / pkg / f"{mod}.py", mod)
         for mod in ["core", "llm", "orchestrate", "utils"]
     }
 
-    # Build function tables
     core_table = _build_function_table(modules["core"])
     llm_table = _build_function_table(modules["llm"])
     orch_table = _build_function_table(modules["orchestrate"])
     utils_table = _build_function_table(modules["utils"])
 
-    # Collect result type names for examples
-    result_types = modules["llm"].result_types
+    # Pick actual introspected functions for Pattern 1–3 examples
+    fetch_fn = _pick_fn(modules["core"].functions, ["fetch_", "load_", "read_"], "fetch_items")
+    batch_llm_fn = _pick_fn(modules["llm"].functions, ["_many"], "classify_many")
+    summary_fn = _pick_fn(modules["llm"].functions, ["summarize_", "synthesize_"], "summarize_items")
+
+    fetch_name = fetch_fn.name if fetch_fn else "fetch_items"
+    llm_batch_name = batch_llm_fn.name if batch_llm_fn else "classify_many"
+    summary_name = summary_fn.name if summary_fn else "summarize_items"
+
+    has_pyproject = (resolved / "pyproject.toml").exists()
+    install_cmd = 'uv pip install -e ".[all]"' if has_pyproject else "pip install -r requirements.txt"
 
     skill_md = f"""\
 ---
 name: {sdk_name}-sdk
 description: >
-  Use the {sdk_name} SDK to programmatically execute {sdk_name.replace("-", " ")} tasks.
+  Use the {sdk_name} SDK (`{pkg}`) to programmatically execute {sdk_name.replace("-", " ")} tasks.
   Trigger when the user wants to orchestrate {sdk_name.replace("-", " ")} operations at
-  scale, generate code using sdk.core.* or sdk.llm.* primitives, or needs a multi-turn
-  agentic loop for complex {sdk_name.replace("-", " ")} workflows.
-  Also trigger for: "automate {sdk_name.replace("-", " ")}", "build a {sdk_name} pipeline",
-  "process multiple {sdk_name.replace("-", " ")} items", or when the task requires
-  parallelism, batching, or state management across turns.
+  scale, generate Python code calling `{pkg}.core.*` or `{pkg}.llm.*` primitives, or run
+  a multi-turn agentic loop with atomic state persistence for {sdk_name.replace("-", " ")} workflows.
 ---
 
 # {title} SDK
 
-SDK for {sdk_name.replace("-", " ")} tasks. Generate Python code that imports and
-orchestrates the SDK's primitives; your code runs in the same Python environment where
-the SDK is installed.
+Reusable Task-as-Code Python SDK (`{pkg}`) for {sdk_name.replace("-", " ")} tasks.
+Generate Python scripts that import `{pkg}` inside an isolated execution sandbox and
+emit concise summaries or persist structured artifacts.
 
 ## Patterns
 
-### Pattern 1: Single-Turn with Batching
+### Pattern 1: Single-Turn Fetch, Dedupe & Batch Processing
 ```python
-from sdk import core, llm, utils
+from {pkg} import core, llm, utils
 
-# Fetch, deduplicate, then batch-process with LLM
-items = core.fetch_items(source="your_source", limit=20)
-items = core.dedupe_by(items, key="id")
+items = core.{fetch_name}(source="your_source", limit=20)
+items = utils.dedupe_by(items, key="id")
 
-# Batch LLM classification (parallel, preserves order)
-results = llm.classify_many(
+# Batch LLM processing (parallel, resilient to per-item failures)
+results = llm.{llm_batch_name}(
     [item["content"] for item in items],
     categories=["category_a", "category_b"],
     concurrency=8,
 )
 
 for item, result in zip(items, results):
-    if result and result.confidence > 0.7:
-        print(f"{{item['id']}}: {{result.category}}")
+    if result:
+        print(f"{{item['id']}}: {{result}}")
 ```
 
-### Pattern 2: Fan-Out then Aggregate
+### Pattern 2: Fan-Out, Batch & Synthesize
 ```python
-from sdk import core, llm, utils
+from {pkg} import core, llm, utils
 
-# Fan out over multiple sources, then aggregate
 all_items = []
 for source in ["source_a", "source_b", "source_c"]:
-    batch = core.fetch_items(source=source, limit=10)
-    all_items.extend(batch)
+    all_items.extend(core.{fetch_name}(source=source, limit=10))
 
-all_items = core.dedupe_by(all_items, key="id")
+all_items = utils.dedupe_by(all_items, key="id")
 
-# LLM extraction in batches of 10
-extracted = []
+processed = []
 for chunk in utils.batch(all_items, size=10):
-    batch_results = llm.classify_many(
-        [i["content"] for i in chunk],
-        categories=["a", "b", "c"],
+    processed.extend(
+        llm.{llm_batch_name}([i["content"] for i in chunk], categories=["a", "b", "c"])
     )
-    extracted.extend(batch_results)
 
-summary = llm.summarize_items(
-    [{{**i, "result": r.__dict__ if r else None}} for i, r in zip(all_items, extracted)]
+summary = llm.{summary_name}(
+    [{{**i, "result": r.__dict__ if hasattr(r, "__dict__") else r}} for i, r in zip(all_items, processed)]
 )
 print(summary)
 ```
 
 ### Pattern 3: Multi-Turn Agentic Workflow
 ```python
-from sdk import core, llm, orchestrate
+from {pkg} import core, llm, orchestrate
 
 def executor(state: orchestrate.TaskState) -> orchestrate.TaskState:
-    # Fetch items, skip already-visited, process, accumulate
-    new_items = core.fetch_items(source="...", limit=10)
-    new_items = [i for i in new_items if i["id"] not in state.visited]
-
+    new_items = [
+        i for i in core.{fetch_name}(source="...", limit=10)
+        if i["id"] not in state.visited
+    ]
     state.visited.extend(i["id"] for i in new_items)
 
-    classified = llm.classify_many(
+    processed = llm.{llm_batch_name}(
         [i["content"] for i in new_items],
         categories=["category_a", "category_b"],
     )
     state.results.extend([
-        {{**item, "category": r.category if r else None}}
-        for item, r in zip(new_items, classified)
+        {{**item, "result": r.__dict__ if hasattr(r, "__dict__") else r}}
+        for item, r in zip(new_items, processed)
     ])
     return state
 
 final = orchestrate.run_task_loop(
-    goal="collect and classify 50 items",
+    goal="collect and process 50 items",
     executor_fn=executor,
     goal_met_fn=lambda s: len(s.results) >= 50,
     max_turns=10,
 )
-print(f"Done: {{len(final.results)}} results in {{final.turn}} turns")
-# Resume if interrupted: orchestrate.resume_task_loop(final.task_id, executor, lambda s: ...)
+print(f"Done: {{len(final.results)}} results in {{final.turn}} turns (task_id={{final.task_id}})")
+# Resume if interrupted: orchestrate.resume_task_loop(final.task_id, executor, lambda s: len(s.results) >= 50)
 ```
 
 ## Available Primitives
 
-### `sdk.core` — Deterministic Operations
+### `{pkg}.core` — Deterministic Operations
 {core_table}
 
-### `sdk.llm` — LLM-Powered Operations
+### `{pkg}.llm` — LLM-Powered Operations
 {llm_table}
 
-### `sdk.orchestrate` — Multi-Turn State
+### `{pkg}.orchestrate` — Multi-Turn State
 {orch_table}
 
-### `sdk.utils` — Shared Helpers
+### `{pkg}.utils` — Shared Helpers
 {utils_table}
 
 ## State Management
 
-State is persisted to `.tac_state/<task_id>/` after every turn.
+State is persisted atomically to `.tac_state/<task_id>/state.json` after every turn.
 
 ```python
-state.results    # list[dict] — accumulated output; extend freely each turn
-state.visited    # list[str] — processed IDs; append to avoid reprocessing
-state.metadata   # dict — arbitrary extras; all values must be JSON-serializable
-state.turn       # int — current turn number (0-indexed)
-state.task_id    # str — use to resume: resume_task_loop(state.task_id, ...)
-state.status     # str — "running" | "completed" | "incomplete" | "failed"
+state.results    # list[dict] — accumulated JSON-serializable output
+state.visited    # list[str]  — processed IDs to skip on future turns
+state.metadata   # dict       — arbitrary JSON-serializable extras
+state.turn       # int        — current turn number (0-indexed)
+state.task_id    # str        — pass to resume_task_loop(state.task_id, ...)
+state.status     # str        — "running" | "completed" | "incomplete" | "failed"
 ```
 
 ## Setup
 
 ```bash
-pip install -r requirements.txt
-export ANTHROPIC_API_KEY=<key>   # or OPENAI_API_KEY=<key>
-python examples/simple_usage.py  # verify installation
+{install_cmd}
+export ANTHROPIC_API_KEY=<key>   # or OPENAI_API_KEY=<key> / GEMINI_API_KEY=<key>
+# Optional model override: export TAC_MODEL=<model-id>
+python3 examples/simple_usage.py
 ```
 """
     return skill_md
-
-
-def _build_function_table(module: ModuleInfo) -> str:
-    """Build a markdown table of functions for a module."""
-    if not module.functions:
-        return "_No public functions found — implement this module._"
-
-    rows = []
-    for fn in module.functions:
-        # Truncate args for display
-        args_str = ", ".join(fn.args[:3])
-        if len(fn.args) > 3:
-            args_str += ", ..."
-
-        # Truncate description
-        desc = fn.first_line[:60] + ("..." if len(fn.first_line) > 60 else "")
-
-        rows.append(f"| `{fn.name}({args_str})` | `{fn.return_type}` | {desc} |")
-
-    header = "| Function | Returns | Description |"
-    separator = "|---------|---------|-------------|"
-    return "\n".join([header, separator] + rows)
 
 
 # ---------------------------------------------------------------------------
 # Entry Point
 # ---------------------------------------------------------------------------
 
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Introspect a Task as Code (TaC) SDK and generate a consumer SKILL.md."
+    )
+    parser.add_argument("sdk_path", help="Path to the SDK root directory")
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Optional output file path (default: <sdk_path>/SKILL.md)",
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print(__doc__)
-        sys.exit(1)
-
-    sdk_path = Path(sys.argv[1])
-
-    # Parse --output flag
-    output_path = None
-    for i, arg in enumerate(sys.argv[2:], 2):
-        if arg == "--output" and i + 1 < len(sys.argv):
-            output_path = Path(sys.argv[i + 1])
+    args = _parse_args(sys.argv[1:])
+    sdk_path = Path(args.sdk_path).resolve()
 
     if not sdk_path.exists():
         print(f"Error: {sdk_path} does not exist.", file=sys.stderr)
         sys.exit(1)
 
     print(f"Introspecting SDK at: {sdk_path}")
-
     skill_md = generate_skill_md(sdk_path)
 
-    out = output_path or (sdk_path / "SKILL.md")
+    out = Path(args.output).resolve() if args.output else (sdk_path / "SKILL.md")
     out.write_text(skill_md, encoding="utf-8")
 
     print(f"✓ Generated consumer SKILL.md: {out}")
-    print()
-    print("Important: Review the generated file and:")
-    print("  1. Update the 'description' frontmatter with domain-specific vocabulary")
-    print("  2. Replace Pattern 1-3 examples with real domain orchestration code")
-    print("  3. Verify all functions appear in the tables (check for missing ones)")
-    print("  4. Ensure examples reference actual function names from your implementation")
+    print("\nReview and customize the generated file:")
+    print("  1. Refine the 'description' frontmatter with domain-specific trigger terms")
+    print("  2. Verify Pattern 1-3 arguments match your custom domain functions")
+    print(f"  3. Run: python3 scripts/validate_sdk.py {sdk_path} --strict")

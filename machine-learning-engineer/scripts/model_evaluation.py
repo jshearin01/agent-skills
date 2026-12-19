@@ -55,8 +55,8 @@ def compute_all_metrics(y_true: np.ndarray, y_pred: np.ndarray,
         "recall": recall_score(y_true, y_pred, zero_division=0),
         "accuracy": accuracy_score(y_true, y_pred),
         "brier_score": brier_score_loss(y_true, y_proba),
-        "positive_rate": y_pred.mean(),
-        "true_positive_rate": (y_true == 1).sum() / len(y_true),
+        "positive_rate": float(y_pred.mean()),
+        "positive_prevalence": float((y_true == 1).sum() / len(y_true)),
         "threshold": threshold,
         "n_samples": len(y_true),
         "n_positive": int(y_true.sum()),
@@ -333,14 +333,18 @@ def run_shap_analysis(model, X_test: pd.DataFrame, output_dir: str,
     sample = X_test.sample(min(n_samples, len(X_test)), random_state=42)
     output_dir = Path(output_dir)
 
+    def _extract_positive_class(values):
+        if isinstance(values, list):
+            return values[1] if len(values) > 1 else values[0]
+        if isinstance(values, np.ndarray) and values.ndim == 3:
+            return values[:, :, 1]
+        return values
+
     try:
         # Try TreeExplainer first (fast for tree-based models)
         try:
             explainer = shap.TreeExplainer(model)
-            shap_values = explainer.shap_values(sample)
-            if isinstance(shap_values, list):
-                # For multiclass or binary sklearn models, take the positive class
-                shap_values = shap_values[1]
+            shap_values = _extract_positive_class(explainer.shap_values(sample))
         except Exception:
             # Fall back to KernelExplainer (model-agnostic, slower)
             background = shap.sample(X_test, 100)
@@ -348,9 +352,7 @@ def run_shap_analysis(model, X_test: pd.DataFrame, output_dir: str,
                 model.predict_proba if hasattr(model, "predict_proba") else model.predict,
                 background
             )
-            shap_values = explainer.shap_values(sample)
-            if isinstance(shap_values, list):
-                shap_values = shap_values[1]
+            shap_values = _extract_positive_class(explainer.shap_values(sample))
 
         # Summary bar plot
         plt.figure()

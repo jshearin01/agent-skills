@@ -230,7 +230,7 @@ async function markAllRead(userId) {
   let cursor = await index.openCursor(userId);
   while (cursor) {
     if (!cursor.value.read) {
-      cursor.update({ ...cursor.value, read: true }); // update in place
+      await cursor.update({ ...cursor.value, read: true }); // update in place
     }
     cursor = await cursor.continue();
   }
@@ -246,15 +246,15 @@ async function markAllRead(userId) {
 
 ```js
 const db = await openDB('vector-store', 2, {
-  upgrade(db, old) {
-    if (old < 1) {
+  upgrade(db, oldVersion, newVersion, tx) {
+    if (oldVersion < 1) {
       const v = db.createObjectStore('vectors', { keyPath: 'id', autoIncrement: true });
       v.createIndex('by-collection', 'collection');
       v.createIndex('by-collection-created', ['collection', 'createdAt']);
     }
-    if (old < 2) {
-      // Add metadata filtering support
-      db.transaction('vectors').objectStore('vectors')
+    if (oldVersion < 2) {
+      // ALWAYS use the upgrade transaction (`tx`), NEVER `db.transaction()` inside upgrade()
+      tx.objectStore('vectors')
         .createIndex('by-tag', 'tags', { multiEntry: true });
     }
   }
@@ -268,7 +268,7 @@ const db = await openDB('vector-store', 2, {
 const cosineSim = (a, b) => {
   let dot = 0, na = 0, nb = 0;
   for (let i = 0; i < a.length; i++) { dot += a[i]*b[i]; na += a[i]**2; nb += b[i]**2; }
-  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+  return dot / (Math.sqrt(na) * Math.sqrt(nb) + 1e-10);
 };
 
 const euclideanDist = (a, b) => {
@@ -277,12 +277,13 @@ const euclideanDist = (a, b) => {
   return Math.sqrt(sum);
 };
 
-// Insert
+// Insert — IndexedDB natively stores Float32Array via Structured Clone (compact & fast)
 async function vectorInsert(collection, text, embedding, metadata = {}) {
+  const vec = embedding instanceof Float32Array ? embedding : new Float32Array(embedding);
   return db.add('vectors', {
     collection,
     text,
-    embedding: Array.from(embedding), // Float32Array → plain array for IDB serialization
+    embedding: vec,
     metadata,
     tags: metadata.tags ?? [],
     createdAt: Date.now()
@@ -346,16 +347,16 @@ await db.exec(`
   CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);
 `);
 
-// Insert
+// pgvector string literals MUST be wrapped in square brackets: '[0.1,0.2,...]'
 await db.query(
-  'INSERT INTO documents (content, embedding) VALUES ($1, $2)',
-  ['My document text', embedding.join(',')]
+  'INSERT INTO documents (content, embedding) VALUES ($1, $2::vector)',
+  ['My document text', `[${Array.from(embedding).join(',')}]`]
 );
 
 // ANN search (HNSW — much faster than brute force for large collections)
 const results = await db.query(
   'SELECT content, 1 - (embedding <=> $1::vector) as score FROM documents ORDER BY embedding <=> $1::vector LIMIT 5',
-  [queryEmbedding.join(',')]
+  [`[${Array.from(queryEmbedding).join(',')}]`]
 );
 ```
 
@@ -453,7 +454,7 @@ async function buildInvertedIndex(docId, text) {
     const existing = await tx.store.get(token) ?? { token, docIds: [] };
     if (!existing.docIds.includes(docId)) {
       existing.docIds.push(docId);
-      tx.store.put(existing);
+      await tx.store.put(existing);
     }
   }
   await tx.done;
@@ -504,13 +505,26 @@ async function requestPersistentStorage() {
 }
 
 // IDB-specific size check
-async function estimateIDBSize(dbName) {
-  // Indirect: compare storage before/after
-  const before = await navigator.storage.estimate();
-  const db = await openDB(dbName, 1);
-  db.close();
-  const after = await navigator.storage.estimate();
-  return (after.usage - before.usage) / 1e6; // MB (approximate)
+async function estimateIDBSize(db = null, storeName = null) {
+  // Chrome exposes total origin IndexedDB bytes via usageDetails.indexedDB
+  const estimate = await navigator.storage.estimate();
+  if (!db || !storeName) {
+    const idbBytes = estimate.usageDetails?.indexedDB ?? estimate.usage ?? 0;
+    return Number((idbBytes / 1e6).toFixed(2)); // MB across origin's IndexedDB
+  }
+  // Per-store approximate size via cursor (accounts for Blob/ArrayBuffer/JSON payload)
+  let bytes = 0;
+  let cursor = await db.transaction(storeName).store.openCursor();
+  while (cursor) {
+    const val = cursor.value;
+    if (val instanceof ArrayBuffer || ArrayBuffer.isView(val)) {
+      bytes += val.byteLength;
+    } else {
+      bytes += new Blob([JSON.stringify(val)]).size;
+    }
+    cursor = await cursor.continue();
+  }
+  return Number((bytes / 1e6).toFixed(2)); // MB
 }
 
 // Eviction strategy: remove oldest entries when quota is tight
@@ -574,7 +588,7 @@ const db = await openDB('app', 4, {
       const store = tx.objectStore('posts');
       let cursor = await store.openCursor();
       while (cursor) {
-        cursor.update({ ...cursor.value, status: cursor.value.status ?? 'published' });
+        await cursor.update({ ...cursor.value, status: cursor.value.status ?? 'published' });
         cursor = await cursor.continue();
       }
     }
@@ -585,7 +599,7 @@ const db = await openDB('app', 4, {
       newStore.createIndex('by-author', 'authorId');
       let cursor = await old.openCursor();
       while (cursor) {
-        newStore.add({ ...cursor.value, migratedAt: Date.now() });
+        await newStore.add({ ...cursor.value, migratedAt: Date.now() });
         cursor = await cursor.continue();
       }
       db.deleteObjectStore('posts');

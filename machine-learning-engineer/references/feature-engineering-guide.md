@@ -2,25 +2,59 @@
 
 ## Table of Contents
 1. [Core Principles](#core-principles)
-2. [Numeric Features](#numeric-features)
-3. [Categorical Features](#categorical-features)
-4. [Text Features](#text-features)
-5. [Datetime Features](#datetime-features)
-6. [Missing Value Handling](#missing-value-handling)
-7. [Outlier Treatment](#outlier-treatment)
-8. [Feature Selection](#feature-selection)
-9. [Feature Stores](#feature-stores)
-10. [Anti-Patterns](#anti-patterns)
+2. [Fast Tabular Processing (Polars & DuckDB)](#fast-tabular-processing-polars--duckdb)
+3. [Numeric Features](#numeric-features)
+4. [Categorical Features](#categorical-features)
+5. [Text Features](#text-features)
+6. [Datetime Features](#datetime-features)
+7. [Missing Value Handling](#missing-value-handling)
+8. [Outlier Treatment](#outlier-treatment)
+9. [Feature Selection](#feature-selection)
+10. [Feature Stores](#feature-stores)
+11. [Anti-Patterns](#anti-patterns)
 
 ---
 
 ## Core Principles
 
-1. **Fit on train, transform all** — Never let information from validation/test data influence your feature transformers.
-2. **Encapsulate in Pipelines** — Use scikit-learn `Pipeline` so the exact same transformations run in production.
-3. **Document every feature** — Name, definition, data type, source table, and known quirks.
-4. **Log feature statistics** — After engineering, log distribution summaries to detect future drift.
-5. **Version your features** — Treat feature definitions like code; use DVC or a feature store.
+1. **Fit on train, transform all** — Never let validation/test statistics leak into feature transformers.
+2. **Encapsulate in Pipelines** — Use scikit-learn `Pipeline` / `ColumnTransformer` so training and serving execute identical code.
+3. **Document every feature** — Name, definition, dtype, source table, and null semantics.
+4. **Log feature statistics** — Persist distribution summaries to catch production drift early.
+5. **Version your features** — Track transformations in Git and datasets in DVC or a feature store.
+
+---
+
+## Fast Tabular Processing (Polars & DuckDB)
+
+For datasets > 500MB or complex joins/aggregations, **Polars** (lazy Rust-backed DataFrames) and **DuckDB** (in-process vectorized SQL over Parquet/CSV/S3) are 5–50× faster and far more memory-efficient than single-threaded pandas:
+
+```python
+import polars as pl
+import duckdb
+
+# Polars lazy pipeline (predicate & projection pushdown before reading Parquet)
+features = (
+    pl.scan_parquet("data/raw/transactions_*.parquet")
+    .filter(pl.col("amount") > 0)
+    .with_columns([
+        pl.col("amount").log1p().alias("log_amount"),
+        pl.col("timestamp").dt.hour().alias("hour"),
+        pl.col("amount").mean().over("user_id").alias("user_avg_amount"),
+    ])
+    .collect()
+)
+
+# DuckDB SQL directly on Parquet files (zero-copy export to Polars/Arrow/pandas)
+df = duckdb.sql("""
+    SELECT user_id,
+           COUNT(*) AS tx_count_30d,
+           AVG(amount) AS avg_amount_30d
+    FROM 'data/raw/transactions_*.parquet'
+    WHERE event_ts >= CURRENT_TIMESTAMP - INTERVAL 30 DAY
+    GROUP BY user_id
+""").pl()
+```
 
 ---
 
@@ -29,19 +63,16 @@
 ### Scaling
 
 ```python
-from sklearn.preprocessing import StandardScaler, MinMaxScaler, RobustScaler
+from sklearn.preprocessing import MinMaxScaler, RobustScaler, StandardScaler
 
-# StandardScaler: zero mean, unit variance — good for most linear models and neural nets
-# MinMaxScaler: [0, 1] range — good for neural nets with bounded activation functions
-# RobustScaler: uses median/IQR — best when data has significant outliers
-
-# Rule of thumb:
-# - Tree-based models (XGBoost, RandomForest): scaling NOT required
-# - Linear models, SVMs, KNNs, neural nets: scaling REQUIRED
+# StandardScaler: zero mean, unit variance — linear models, SVMs, neural nets
+# MinMaxScaler: [0, 1] range — bounded inputs
+# RobustScaler: median/IQR — preferred when heavy outliers are present
+# Tree models (XGBoost, LightGBM, CatBoost): scaling NOT required
 
 scaler = RobustScaler()
 X_train_scaled = scaler.fit_transform(X_train[numeric_cols])
-X_val_scaled = scaler.transform(X_val[numeric_cols])   # Use fitted scaler!
+X_val_scaled = scaler.transform(X_val[numeric_cols])  # Never fit on val/test!
 ```
 
 ### Transformations for Skewed Distributions
@@ -50,48 +81,32 @@ X_val_scaled = scaler.transform(X_val[numeric_cols])   # Use fitted scaler!
 import numpy as np
 from sklearn.preprocessing import PowerTransformer, QuantileTransformer
 
-# Log transform: effective for right-skewed positive data (prices, counts)
-X["log_price"] = np.log1p(X["price"])  # log1p handles zeros
+# Log transform for right-skewed positive values (prices, counts)
+X["log_price"] = np.log1p(X["price"])
 
-# Box-Cox: requires strictly positive values; finds optimal lambda
-# Yeo-Johnson: works on any real value; generalizes Box-Cox
+# Yeo-Johnson works on any real value (generalizes Box-Cox)
 pt = PowerTransformer(method="yeo-johnson")
 X_transformed = pt.fit_transform(X[["skewed_feature"]])
 
-# Quantile transform: maps to uniform or normal distribution
-qt = QuantileTransformer(output_distribution="normal", n_quantiles=1000)
+# Quantile transform maps heavy-tailed features to normal/uniform
+qt = QuantileTransformer(output_distribution="normal", n_quantiles=1000, random_state=42)
 X_transformed = qt.fit_transform(X[["heavy_tailed"]])
 ```
 
-### Binning / Discretization
+### Binning & Interaction Features
 
 ```python
-from sklearn.preprocessing import KBinsDiscretizer
-
-# Equal-width bins: fast but sensitive to outliers
-# Equal-frequency (quantile) bins: more robust, better for imbalanced distributions
-# Decision-tree-based bins: supervised, optimal boundaries
+import pandas as pd
+from sklearn.preprocessing import KBinsDiscretizer, PolynomialFeatures
 
 kbd = KBinsDiscretizer(n_bins=10, encode="onehot-dense", strategy="quantile")
 X_binned = kbd.fit_transform(X[["age"]])
 
-# Manual business-logic bins (often best for interpretability)
-X["age_group"] = pd.cut(X["age"],
-    bins=[0, 18, 35, 55, 100],
-    labels=["under_18", "18_35", "35_55", "over_55"])
-```
+# Domain-guided manual interactions (usually beat blind polynomial expansion)
+X["price_per_sqft"] = X["price"] / (X["sqft"] + 1e-9)
 
-### Interaction Features
-
-```python
-# Polynomial features (use cautiously — exponential feature growth)
-from sklearn.preprocessing import PolynomialFeatures
 poly = PolynomialFeatures(degree=2, interaction_only=True, include_bias=False)
 X_interactions = poly.fit_transform(X[key_features])
-
-# Manual interactions (preferred — domain knowledge guided)
-X["price_per_sqft"] = X["price"] / (X["sqft"] + 1e-9)
-X["age_income_interaction"] = X["age"] * X["income"]
 ```
 
 ---
@@ -103,42 +118,43 @@ X["age_income_interaction"] = X["age"] * X["income"]
 | Encoding | Use Case | Cardinality |
 |---|---|---|
 | One-Hot Encoding | Linear models, neural nets | Low (< 15 categories) |
-| Ordinal Encoding | Tree models, ordered categories | Any |
-| Target Encoding | Tree models, high-cardinality | High (> 50 categories) |
-| Binary Encoding | Balanced size/performance | Medium-High |
-| Hashing Trick | Online learning, very high cardinality | Very High |
+| Native Categorical Support | **LightGBM / CatBoost / XGBoost** (`enable_categorical=True`) | Low–High (often beats manual encoding!) |
+| Native **`sklearn.preprocessing.TargetEncoder`** | Built-in cross-fitted target encoding (zero leakage!) | High (> 30 categories) |
+| Ordinal Encoding | Ordered categories (`XS < S < M < L < XL`) | Any |
+| Hashing Trick (`FeatureHasher`) | Online learning, massive dynamic vocabularies | Very High (10k+) |
 
 ```python
-from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
-from category_encoders import TargetEncoder, BinaryEncoder
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, TargetEncoder
 
 # One-Hot Encoding
 ohe = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
 
-# Target Encoding (mean target per category — add smoothing to prevent overfitting)
-te = TargetEncoder(smoothing=10)  # Higher smoothing = less overfitting
-X_train["color_encoded"] = te.fit_transform(X_train["color"], y_train)
-X_val["color_encoded"] = te.transform(X_val["color"])
+# Native scikit-learn TargetEncoder (built-in since sklearn 1.3; uses internal CV to prevent leakage)
+te = TargetEncoder(target_type="binary", smooth="auto", cv=5, random_state=42)
+X_train_te = te.fit_transform(X_train[["merchant_id", "city"]], y_train)
+X_val_te = te.transform(X_val[["merchant_id", "city"]])
 
 # Ordinal encoding for ordered categories
 size_order = ["XS", "S", "M", "L", "XL"]
-oe = OrdinalEncoder(categories=[size_order])
+oe = OrdinalEncoder(categories=[size_order], handle_unknown="use_encoded_value", unknown_value=-1)
 X["size_ordinal"] = oe.fit_transform(X[["size"]])
 ```
 
 ### Handling High Cardinality
 
 ```python
-# Frequency-based capping: replace rare categories with "OTHER"
-def cap_rare_categories(series, min_freq=0.01):
+# Frequency-based capping: fit rare set on TRAIN only, map val/test to "OTHER"
+def fit_frequent_categories(series: pd.Series, min_freq: float = 0.01) -> set:
     freq = series.value_counts(normalize=True)
-    rare = freq[freq < min_freq].index
-    return series.replace(rare, "OTHER")
+    return set(freq[freq >= min_freq].index)
 
-# Feature hashing (sklearn HashingEncoder or FeatureHasher)
+# Feature hashing: input_type="string" expects an iterable of iterables of strings!
+# Passing 1D X["city"].values directly would hash individual characters — wrap each row as [val].
 from sklearn.feature_extraction import FeatureHasher
+
 fh = FeatureHasher(n_features=64, input_type="string")
-X_hashed = fh.transform(X["city"].values)
+city_tokens = [[str(v)] for v in X["city"].fillna("MISSING")]
+X_hashed = fh.transform(city_tokens)
 ```
 
 ---
@@ -146,29 +162,26 @@ X_hashed = fh.transform(X["city"].values)
 ## Text Features
 
 ```python
-from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
+from sklearn.feature_extraction.text import TfidfVectorizer
 
-# Bag of Words — simple baseline
-cv = CountVectorizer(max_features=10000, ngram_range=(1, 2), min_df=5)
-X_bow = cv.fit_transform(X_train["text"])
-
-# TF-IDF — better default for most text classification tasks
+# Fast, strong classical baseline
 tfidf = TfidfVectorizer(
     max_features=50000,
     ngram_range=(1, 2),
-    sublinear_tf=True,      # Apply log to TF
+    sublinear_tf=True,
     strip_accents="unicode",
-    analyzer="word",
-    token_pattern=r"\w{1,}",
     min_df=3,
     max_df=0.9,
 )
 X_tfidf = tfidf.fit_transform(X_train["text"])
 
-# Sentence Embeddings (modern approach with Hugging Face)
+# Modern dense embeddings (replaces older mini models when GPU/compute allows)
 from sentence_transformers import SentenceTransformer
-encoder = SentenceTransformer("all-MiniLM-L6-v2")
-embeddings = encoder.encode(X["text"].tolist(), batch_size=64)
+
+# Lightweight fast option: "google/embeddinggemma-300m" or "all-MiniLM-L6-v2"
+# High-accuracy retrieval/classification option: "Qwen/Qwen3-Embedding-0.6B"
+encoder = SentenceTransformer("Qwen/Qwen3-Embedding-0.6B")
+embeddings = encoder.encode(X["text"].tolist(), batch_size=64, normalize_embeddings=True)
 ```
 
 ---
@@ -176,50 +189,47 @@ embeddings = encoder.encode(X["text"].tolist(), batch_size=64)
 ## Datetime Features
 
 ```python
-def extract_datetime_features(df, col):
-    """Extract standard datetime components."""
+import numpy as np
+import pandas as pd
+
+def extract_datetime_features(df: pd.DataFrame, col: str,
+                               reference_date: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Extract standard calendar, cyclical, and recency features."""
     dt = pd.to_datetime(df[col])
     df[f"{col}_year"] = dt.dt.year
     df[f"{col}_month"] = dt.dt.month
     df[f"{col}_day"] = dt.dt.day
-    df[f"{col}_dayofweek"] = dt.dt.dayofweek       # 0=Monday
+    df[f"{col}_dayofweek"] = dt.dt.dayofweek
     df[f"{col}_hour"] = dt.dt.hour
     df[f"{col}_is_weekend"] = (dt.dt.dayofweek >= 5).astype(int)
     df[f"{col}_quarter"] = dt.dt.quarter
 
-    # Cyclical encoding for periodic features (avoids discontinuity at midnight, Jan 1)
+    # Cyclical encoding avoids discontinuity between 23:00→00:00 and Dec→Jan
     df[f"{col}_hour_sin"] = np.sin(2 * np.pi * dt.dt.hour / 24)
     df[f"{col}_hour_cos"] = np.cos(2 * np.pi * dt.dt.hour / 24)
     df[f"{col}_month_sin"] = np.sin(2 * np.pi * dt.dt.month / 12)
     df[f"{col}_month_cos"] = np.cos(2 * np.pi * dt.dt.month / 12)
 
-    # Time since reference (age/recency features)
-    reference_date = pd.Timestamp("2024-01-01")
-    df[f"{col}_days_since_ref"] = (dt - reference_date).dt.days
-
+    # Recency relative to fixed domain epoch or train split start date
+    ref = reference_date if reference_date is not None else dt.min()
+    df[f"{col}_days_since_ref"] = (dt - ref).dt.days
     return df
 
-# Lag features for time series
-def add_lag_features(df, target_col, lags=[1, 7, 14, 30], group_col=None):
+# Lag & rolling features — ALWAYS shift(1) before rolling to prevent target leakage!
+def add_lag_and_rolling(df: pd.DataFrame, target_col: str,
+                        lags=(1, 7, 14, 30), windows=(7, 30), group_col=None):
     for lag in lags:
         if group_col:
-            df[f"{target_col}_lag_{lag}"] = (
-                df.groupby(group_col)[target_col].shift(lag)
-            )
+            df[f"{target_col}_lag_{lag}"] = df.groupby(group_col)[target_col].shift(lag)
         else:
             df[f"{target_col}_lag_{lag}"] = df[target_col].shift(lag)
-    return df
-
-# Rolling window aggregations
-def add_rolling_features(df, target_col, windows=[7, 30], group_col=None):
-    for window in windows:
+    for w in windows:
         if group_col:
-            rolled = df.groupby(group_col)[target_col].transform(
-                lambda x: x.shift(1).rolling(window).mean()
+            df[f"{target_col}_rolling_mean_{w}"] = df.groupby(group_col)[target_col].transform(
+                lambda s: s.shift(1).rolling(w).mean()
             )
         else:
-            rolled = df[target_col].shift(1).rolling(window).mean()
-        df[f"{target_col}_rolling_mean_{window}"] = rolled
+            df[f"{target_col}_rolling_mean_{w}"] = df[target_col].shift(1).rolling(w).mean()
     return df
 ```
 
@@ -228,27 +238,17 @@ def add_rolling_features(df, target_col, windows=[7, 30], group_col=None):
 ## Missing Value Handling
 
 ```python
-from sklearn.impute import SimpleImputer, KNNImputer
-from sklearn.experimental import enable_iterative_imputer  # noqa
-from sklearn.impute import IterativeImputer
+from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 
-# Simple imputation
-num_imputer = SimpleImputer(strategy="median")   # robust to outliers
+# Simple imputation (add_indicator=True automatically appends missingness flags)
+num_imputer = SimpleImputer(strategy="median", add_indicator=True)
 cat_imputer = SimpleImputer(strategy="most_frequent")
 
-# KNN imputation: better for correlated features, expensive at scale
-knn_imputer = KNNImputer(n_neighbors=5, weights="distance")
-
-# Multivariate (MICE): best for MAR (missing at random) data
+# Multivariate (MICE) for MAR data
 mice_imputer = IterativeImputer(random_state=42, max_iter=10)
 
-# Always add a missingness indicator for informative missingness
-X["feature_is_null"] = X["feature"].isnull().astype(int)
-
-# Decision by missing mechanism:
-# MCAR (missing completely at random): any imputer works
-# MAR (missing at random): KNN or MICE preferred
-# MNAR (missing not at random): domain-specific handling; imputation biases results
+# Note: XGBoost, LightGBM, and CatBoost handle NaN natively — often better than naive imputation!
 ```
 
 ---
@@ -256,25 +256,20 @@ X["feature_is_null"] = X["feature"].isnull().astype(int)
 ## Outlier Treatment
 
 ```python
-# Detection methods
-from sklearn.ensemble import IsolationForest
-from sklearn.neighbors import LocalOutlierFactor
-
-# IQR-based capping (Winsorization)
-def winsorize(series, lower=0.01, upper=0.99):
-    low, high = series.quantile([lower, upper])
-    return series.clip(low, high)
-
-X["clipped_income"] = winsorize(X["income"])
-
-# Z-score based filtering (use only for normally distributed features)
 from scipy import stats
-z_scores = np.abs(stats.zscore(X[numeric_cols]))
-X_filtered = X[(z_scores < 3).all(axis=1)]
+from sklearn.ensemble import IsolationForest
 
-# Isolation Forest for multivariate outliers
+# Fit Winsorization quantiles on TRAIN only, apply to val/test
+def fit_winsorize_bounds(series: pd.Series, lower: float = 0.01, upper: float = 0.99):
+    return series.quantile(lower), series.quantile(upper)
+
+low, high = fit_winsorize_bounds(X_train["income"])
+X_train["clipped_income"] = X_train["income"].clip(low, high)
+X_val["clipped_income"] = X_val["income"].clip(low, high)
+
+# Isolation Forest for multivariate anomaly scoring
 iso = IsolationForest(contamination=0.01, random_state=42)
-X["is_outlier"] = iso.fit_predict(X[numeric_cols])  # -1 = outlier
+X_train["is_outlier"] = iso.fit_predict(X_train[numeric_cols])  # -1 = outlier
 ```
 
 ---
@@ -282,64 +277,59 @@ X["is_outlier"] = iso.fit_predict(X[numeric_cols])  # -1 = outlier
 ## Feature Selection
 
 ```python
-from sklearn.feature_selection import (
-    SelectKBest, f_classif, mutual_info_classif,
-    RFE, SelectFromModel, VarianceThreshold
-)
+import numpy as np
+import shap
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_selection import (
+    RFE, SelectFromModel, SelectKBest, VarianceThreshold, mutual_info_classif
+)
+from sklearn.linear_model import LogisticRegression
 
-# Remove near-zero variance features (no predictive power)
+# 1. Remove near-zero variance features
 vt = VarianceThreshold(threshold=0.01)
-X_filtered = vt.fit_transform(X)
+X_filtered = vt.fit_transform(X_train)
 
-# Univariate selection
+# 2. Univariate mutual information
 selector = SelectKBest(mutual_info_classif, k=50)
 X_selected = selector.fit_transform(X_train, y_train)
 
-# Model-based selection (L1 or tree importance)
-lasso = SelectFromModel(LogisticRegression(penalty="l1", C=0.1, solver="saga"))
-rf_selector = SelectFromModel(RandomForestClassifier(n_estimators=100), threshold="median")
+# 3. Model-based selection (L1 logistic regression or tree importance)
+lasso = SelectFromModel(LogisticRegression(penalty="l1", C=0.1, solver="saga", max_iter=1000))
+rf_selector = SelectFromModel(RandomForestClassifier(n_estimators=100, random_state=42), threshold="median")
 
-# Recursive Feature Elimination (slow but thorough)
-rfe = RFE(estimator=RandomForestClassifier(), n_features_to_select=30)
+# 4. Recursive Feature Elimination
+rfe = RFE(estimator=RandomForestClassifier(random_state=42), n_features_to_select=30)
 X_rfe = rfe.fit_transform(X_train, y_train)
 
-# SHAP-based feature importance (most interpretable)
-import shap
+# 5. SHAP-based feature importance (compatible with SHAP 0.45+ 3D arrays & legacy lists)
 explainer = shap.TreeExplainer(model)
 shap_values = explainer.shap_values(X_val)
+if isinstance(shap_values, list):
+    shap_values = shap_values[1]
+elif isinstance(shap_values, np.ndarray) and shap_values.ndim == 3:
+    shap_values = shap_values[:, :, 1]
+
 feature_importance = np.abs(shap_values).mean(axis=0)
-top_features = X.columns[np.argsort(-feature_importance)[:50]]
+top_features = X_val.columns[np.argsort(-feature_importance)[:50]]
 ```
 
 ---
 
 ## Feature Stores
 
-For teams with multiple models using the same features, use a feature store to:
-- Eliminate train-serve skew by using the same computation for training and production
-- Share features across teams and models
-- Version feature definitions and backfill historical data
-
-**Popular options:**
-- **Feast** (open source): Git-versioned feature definitions, works with any data warehouse
-- **Tecton**: Managed, enterprise-grade, real-time + batch
-- **Vertex AI Feature Store**: Native GCP integration
-- **AWS SageMaker Feature Store**: Native AWS integration
+Use a feature store when multiple models share online + offline features:
+- **Feast** (open source): Git-versioned feature definitions, works with DuckDB/BigQuery/Snowflake/Redis/Valkey
+- **Tecton / Vertex AI Feature Store / SageMaker Feature Store**: Managed real-time + batch stores
 
 ```python
-# Feast example: define features once, use in training and serving
 from feast import FeatureStore
 
 store = FeatureStore(repo_path="feature_repo/")
-
-# Training data retrieval
 training_df = store.get_historical_features(
     entity_df=entity_df,
     features=["driver_stats:conv_rate", "driver_stats:acc_rate"],
 ).to_df()
 
-# Online serving (low-latency)
 online_features = store.get_online_features(
     features=["driver_stats:conv_rate"],
     entity_rows=[{"driver_id": 1001}],
@@ -352,10 +342,9 @@ online_features = store.get_online_features(
 
 | Anti-Pattern | Problem | Fix |
 |---|---|---|
-| Fitting scaler on all data | Data leakage | Fit only on train split |
-| Dropping rows with nulls indiscriminately | Loses data; biases model | Impute with indicator |
-| One-hot encoding high-cardinality features | Dimensionality explosion | Use target encoding or hashing |
-| Not documenting feature definitions | Features become unmaintainable | Maintain a feature catalog |
-| Hardcoding preprocessing in notebooks | Won't work in production | Use scikit-learn Pipelines |
-| Creating features after the train/test split | Potential leakage if features use test data | Always split first, then engineer |
-| Using future information in lag features | Target leakage | Shift by at least 1 time period |
+| Fitting scalers/encoders on all data | Data leakage | Fit only on train split inside a `Pipeline` |
+| Naive target encoding without CV | Severe target leakage & overfitting | Use native `sklearn.preprocessing.TargetEncoder` |
+| Passing 1D string Series to `FeatureHasher` | Hashes individual characters | Wrap each row as `[[str(v)] for v in series]` |
+| Dropping rows with nulls indiscriminately | Biases sample and drops signal | Impute with `add_indicator=True` or use native tree NaN handling |
+| Creating rolling features without `.shift(1)` | Future target leakage | Always `.shift(1)` before rolling aggregations |
+| Computing quantiles/caps on train+test | Distribution leakage | Fit bounds on train and clip val/test with train bounds |

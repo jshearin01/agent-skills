@@ -102,7 +102,7 @@ change deliberately, never through accidental drift.
    - Trigger: Any non-obvious `REJECT`, `REFRAME`, or precedent-setting `ACCEPT`
      decision.
    - Copy `decisions/PDR-000-template.md` -> `decisions/PDR-NNN-short-slug.md`.
-   - Add a 1-line entry to the Precedents index in `INDEX.md` (or `decisions/README.md`).
+   - Add a 1-line entry to the **Key Precedents** index in `INDEX.md` (and `decisions/README.md` if you maintain a separate decision log).
 2. **Updating Epistemic Status**
    - When user interviews, analytics, or experiments validate or falsify an
      entry in `07-assumptions-register.md`:

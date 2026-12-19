@@ -5,8 +5,8 @@
 2. [Color & Gradient Slop](#2-color--gradient-slop)
 3. [Typography Slop](#3-typography-slop)
 4. [Layout & Component Slop](#4-layout--component-slop)
-5. [Animation & Motion Slop](#5-animation--motion-slop)
-6. [CSS Pattern Slop](#6-css-pattern-slop)
+5. [Animation, Motion & Accessibility Slop](#5-animation-motion--accessibility-slop)
+6. [CSS Pattern Slop (Tailwind v4 & Modern CSS)](#6-css-pattern-slop-tailwind-v4--modern-css)
 7. [Missing States (The Invisible Slop)](#7-missing-states-the-invisible-slop)
 8. [Remediation Principles](#8-remediation-principles)
 9. [Before / After Examples](#9-before--after-examples)
@@ -15,79 +15,89 @@
 
 ## 1. The AI Aesthetic Fingerprint
 
-When an LLM generates frontend code without explicit design constraints, it produces **distributional convergence**: the statistical median of every Tailwind tutorial, shadcn demo, and SaaS landing page template scraped from GitHub between 2019–2024.
+When an LLM generates frontend code without explicit design constraints, it produces **distributional convergence**: the statistical median of Tailwind tutorials, shadcn demos, and v0/Lovable/Bolt SaaS templates.
 
-The resulting "AI aesthetic" is instantly recognizable, brand-neutral by definition, and visually indistinct from competitors.
+Because AI UI tropes evolve in waves, slop detection must catch **both** generations:
+- **Wave 1 (2022–2024)**: White/slate canvas, `indigo-500`/`purple-600` buttons, `bg-gradient-to-r` rainbow text, Inter font, 3 equal-width feature cards.
+- **Wave 2 (2025–2026 — v0 / Lovable / Bolt era)**: Dark-stone (`bg-stone-950` / `bg-zinc-950`) + neon/amber glow, ubiquitous bento grids with uppercase monospace eyebrow labels, pulsing `"✨ AI-Powered"` pill badges, emoji-as-icons (`🚀 ⚡ 🔥`), and fabricated hero vanity stats (`99.9% Uptime | 10,000+ Teams | 4.9★`).
 
-**Quick Diagnosis — 5-question test:**
-1. Is the primary action button `indigo-500` or `purple-600`?
-2. Is the font Inter, Roboto, or "system-ui"?
-3. Is the hero section a dark/white background with a gradient headline?
-4. Are there exactly 3 equal-width feature cards in a grid?
-5. Are shadows inconsistent across similar components?
+**Quick Diagnosis — 6-question test:**
+1. Is the primary CTA `indigo-500`/`purple-600`, OR is it dark-stone (`#0c0a09`) + neon cyan/amber glow?
+2. Is the font uncustomized Inter, Roboto, Geist, or `system-ui`?
+3. Is there a pulsing `"✨ AI-Powered"` pill badge or gradient headline above a centered hero?
+4. Are features forced into either 3 identical cards OR a cookie-cutter bento grid with uppercase mono eyebrows?
+5. Are emojis (`🚀`, `⚡`, `✨`) used in place of a real icon system, or are hero stats suspiciously round/unverifiable?
+6. Are focus states, loading skeletons, error recovery, and `prefers-reduced-motion` missing?
 
-If 3 or more: High probability AI-generated design with no brand constraint applied.
+If 3 or more: High probability AI-generated design with no real brand or product constraint applied.
 
-**Root cause**: LLMs sample from the statistical center of their training data. Adam Wathan (Tailwind creator) acknowledged in 2025 that setting `bg-indigo-500` as the default button color ~5 years earlier caused "every AI-generated interface on Earth to turn purple."
+**Root cause**: LLMs sample from the statistical center of their training data. Adam Wathan (Tailwind creator) noted in 2025 that making `bg-indigo-500` Tailwind's default button color turned most early AI interfaces purple; when developers began prompting "not purple," generators converged just as hard on dark-stone + amber/cyan bento grids.
 
 ---
 
 ## 2. Color & Gradient Slop
 
-### The Indigo/Purple Default Problem
+### Wave 1: The Indigo/Purple Default Problem
 
 **Slop patterns to flag:**
 ```css
 /* AI default button — instant tell */
 background: #6366f1;          /* Tailwind indigo-500 */
+background: #4f46e5;          /* Tailwind indigo-600 */
 background: #7c3aed;          /* Tailwind violet-600 */
 background-color: rgb(99 102 241);
 
-/* AI hero gradient — most recognizable pattern in existence */
+/* AI hero gradient — most recognizable Wave 1 pattern */
 background: linear-gradient(135deg, #6366f1, #8b5cf6);
 
 /* Aurora/glow — saturated 2022-era Dribbble aesthetic */
-background: radial-gradient(ellipse at top, rgba(99,102,241,0.3), transparent);
+background: radial-gradient(ellipse at top, rgba(99, 102, 241, 0.3), transparent);
+```
 
-/* Tailwind class versions */
-className="from-indigo-500 to-purple-600"
+```jsx
+{/* Tailwind v3 & v4 AI defaults */}
+className="bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500"
+className="bg-linear-to-r from-indigo-500 to-purple-600"
 className="bg-violet-600"
 ```
 
-**Tailwind classes that signal AI defaults:**
-- `bg-indigo-500`, `bg-indigo-600`, `bg-violet-500`, `bg-violet-600`
-- `from-indigo-*` + `to-purple-*` or `to-violet-*` gradient pairs
-- `text-indigo-600` as a primary accent color
+### Wave 2 (2025–2026): Dark-Stone + Neon Glow Overcorrection
+Fleeing purple by prompting "dark mode, modern SaaS" produces the newer AI cliché: `#09090b`/`#0c0a09` backgrounds with glowing radial blobs (`blur-3xl opacity-20`), neon emerald/cyan/amber borders, and low-contrast gray body copy (`text-zinc-500` on `bg-zinc-950`, failing WCAG AA 4.5:1 contrast).
 
-**Fix strategy:**
-1. Define brand-specific color tokens *before* generating any UI
-2. Use a dominant + single sharp accent system
-3. Warm palettes, earth tones, or desaturated colors break the AI look immediately
-4. Reference a real-world source: ink colors, architectural materials, a specific design era
+**Fix strategy (Tailwind v4 `@theme` + OKLCH):**
+1. Define brand-specific color tokens in **OKLCH** (perceptually uniform lightness and predictable WCAG contrast) *before* generating UI:
+```css
+@import "tailwindcss";
 
-**Alternative systems to explore:**
-- Amber/warm: `#f59e0b` primary + `#1c1917` dark background
-- Teal/organic: `#0d9488` + `#f0fdf4` light base
-- Terracotta/editorial: `#c2410c` + `#fef3c7`
-- Slate/monochrome: `#334155` + sharp single accent
+@theme {
+  --color-canvas: oklch(98.5% 0.004 85);       /* Warm archival paper */
+  --color-surface: oklch(96.0% 0.007 85);
+  --color-ink: oklch(20.5% 0.015 260);         /* Deep slate-ink (>12:1 contrast) */
+  --color-ink-muted: oklch(46.0% 0.014 260);   /* >=4.6:1 contrast on canvas */
+  --color-brand: oklch(48.0% 0.14 155);        /* Deep forest green */
+  --color-brand-hover: oklch(41.0% 0.14 155);
+  --color-border: oklch(88.0% 0.008 85);
+}
+```
+2. Use a dominant neutral + single disciplined accent grounded in the domain (e.g., editorial paper + ink, industrial warm gray + vermilion, oceanic slate + cobalt, parchment + forest).
+3. Verify contrast ratios mathematically (`>= 4.5:1` for normal text, `>= 3:1` for large text and UI boundaries).
 
 ### Gradient Overuse
 **Slop signals:**
-- Gradient applied to body text (`background-clip: text` on headlines)
-- Multiple competing gradients on the same page with no visual logic
+- Gradient applied to headlines (`bg-clip-text text-transparent`)
+- Multiple competing radial glow blobs behind cards/heroes
 - Gradients that serve no spatial or brand purpose — pure "looks modern" decoration
-- Aurora/glassmorphism used because it was trendy in 2022, not because it fits the product
 
-**Fix**: Gradients should serve a spatial function (depth, direction, hierarchy) or a brand function (identity). If you can't articulate the purpose, use a flat brand color.
+**Fix**: Gradients should serve a spatial function (subtle surface depth or directional affordance) or explicit brand identity. Otherwise use flat, well-calibrated OKLCH surfaces.
 
 ---
 
 ## 3. Typography Slop
 
-### The Inter Problem
-Inter is the `font-family: sans-serif` of AI-generated UIs. It is the default for Tailwind CSS, built into shadcn/ui, and present in 80%+ of AI-generated frontends.
+### The Inter / Geist Default Problem
+Inter is built into most Tailwind/shadcn starters; Geist became the automatic Next.js/v0 fallback. Using either untouched with default tracking and line-height signals zero typographic intent.
 
-**Other overused AI fonts:** Roboto, Open Sans, Space Grotesk, DM Sans, Geist
+**Other overused uncustomized defaults:** Roboto, Open Sans, Space Grotesk, DM Sans, bare `system-ui`.
 
 **Slop signals:**
 ```css
@@ -98,31 +108,25 @@ font-family: 'Open Sans', 'DM Sans', sans-serif;
 ```
 
 **Fix — Distinctive typography principles:**
-1. **Pair by contrast**: a serif display font + geometric sans for body creates immediate personality
-2. **Use weight extremes**: font-weight 100 or 900 reads as intentional; 400 everywhere reads as default
-3. **Variable fonts**: add personality through `font-variation-settings`
-4. **Context-driven choices**: editorial → slab serif; luxury → thin serif; technical → monospace accents
+1. **Pair by contrast**: A serif or neo-grotesk display face paired with a readable sans or humanist body creates immediate identity.
+2. **Use optical weight & measure**: Control line length (`60ch–72ch` for body), tighten display tracking (`-0.025em`), and use `font-variant-numeric: tabular-nums` on every metric, price, and table column.
+3. **Avoid monospace-eyebrow spam**: Reserve monospace (`JetBrains Mono`, `IBM Plex Mono`) for actual code, IDs, keyboard shortcuts, and timestamps — not as a decorative uppercase eyebrow above every marketing heading.
+4. **Use `rem` scales**: Define sizes in `rem` so users' browser root font-size preferences work properly.
 
 **Distinctive alternatives:**
-- Display: Playfair Display, Cormorant Garamond, Fraunces, DM Serif Display, Lora
-- Sans body: Bricolage Grotesque, Syne, Satoshi, Cabinet Grotesk, Neue Montreal
-- Monospace accents: JetBrains Mono, Fira Code (for technical contexts)
-- Brand/novelty: Clash Display, General Sans, Anybody
-
-### Weight Distribution Slop
-AI uses `font-weight: 400` for body and `font-weight: 700` for headings — minimal contrast. Everything looks the same weight.
-
-**Fix**: Use weight as an active design tool. `font-weight: 300` for large display text + `font-weight: 500` for small labels creates hierarchy without relying solely on size.
+- Display: Newsreader, Fraunces, Instrument Serif, Lora, Plus Jakarta Sans
+- Sans body: IBM Plex Sans, Satoshi, Switzer, Manrope, Source Sans 3
+- Technical / tabular accents: IBM Plex Mono, JetBrains Mono (for real data/code only)
 
 ---
 
 ## 4. Layout & Component Slop
 
-### The 3-Card Grid (Most Recognizable AI Layout)
-Three equal-width cards in a grid, each with: icon (usually Heroicons/Lucide) + heading + 2-3 sentences. Appears on nearly every AI-generated landing page.
+### The 3-Card Grid (Wave 1 Slop)
+Three equal-width cards in a row, each with an icon + heading + 2–3 sentences.
 
 ```jsx
-{/* AI slop — the 3-card grid */}
+{/* Wave 1 AI slop — the 3-card grid */}
 <div className="grid grid-cols-3 gap-6 py-16">
   <div className="rounded-2xl bg-white shadow-lg p-6">
     <CheckIcon className="text-indigo-600 w-8 h-8 mb-4" />
@@ -133,196 +137,166 @@ Three equal-width cards in a grid, each with: icon (usually Heroicons/Lucide) + 
 </div>
 ```
 
-**Fix options:**
-- Asymmetric bento grid: 1 hero cell (col-span-7) + 2 secondary cells (col-span-5)
-- Visual hierarchy: make one card 2× size if it's the primary value prop
-- Non-card formats: timeline, comparison table, numbered list, screenshot with callouts
-- Remove the grid entirely: prose + a single illustrative screenshot often converts better
+### 2025–2026 v0 / Lovable / Bolt Component Clichés (Wave 2 Slop)
+Flag these immediately when reviewing AI-generated SaaS UIs:
+
+1. **Ubiquitous Bento Grids + Mono Uppercase Eyebrows**:
+   ```jsx
+   {/* Wave 2 AI slop — generic dark bento + mono eyebrow */}
+   <div className="bg-stone-950 rounded-2xl border border-stone-800 p-8">
+     <span className="font-mono text-xs text-amber-400 tracking-widest uppercase">
+       CORE ENGINE
+     </span>
+     <h3 className="text-2xl font-black text-stone-50">Blazing Fast Workflows</h3>
+   </div>
+   ```
+   When every AI tool generates a 7/5 dark bento grid with `font-mono uppercase tracking-widest` eyebrows, it stops looking distinctive and immediately reads as template-generated.
+2. **Pulsing AI Pill Badges**:
+   ```jsx
+   {/* Wave 2 AI slop — pulsing sparkle badge above every hero */}
+   <span className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs">
+     <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+     ✨ Powered by Next-Gen AI
+   </span>
+   ```
+3. **Emoji-as-UI-Icons**: Dropping `🚀`, `⚡`, `🔥`, `🎯`, `💡` as feature icons or button prefixes instead of crisp, consistent SVG iconography (or no icon when text is clearer).
+4. **Fake Hero Vanity Stats Bar**: Placing `99.9% Uptime | 10,000+ Happy Teams | 50M+ Requests | 4.9/5 Rating` right under the hero CTA with invented numbers that undermine user trust.
+
+**Fix options (content-first layout):**
+- Let the **actual product artifact** lead: a real annotated UI preview, interactive diff, live data table, or before/after comparison.
+- Use **editorial structures**: clean 2-column prose + spec list, numbered architectural walkthrough, or ruled hairline rows instead of wrapping every sentence in a rounded card.
+- Replace fake stats with verifiable customer quotes, concrete latency benchmarks, or a live interactive demo.
 
 ### The Hero Section Template
-Almost every AI landing page: centered layout + gradient headline + one-line subhead + two CTAs + hero image.
+Centered layout + pulsing pill badge + gradient headline + vague subhead + two generic CTAs (`Get Started` / `Learn More`) + fake stats bar.
 
-```jsx
-{/* AI hero slop */}
-<section className="flex flex-col items-center text-center py-24">
-  <h1 className="text-5xl font-bold bg-gradient-to-r from-indigo-500 to-purple-600 bg-clip-text text-transparent">
-    The Future of Work
-  </h1>
-  <p className="text-xl text-gray-600 mt-4 max-w-2xl">
-    Empower your team with our comprehensive platform.
-  </p>
-  <div className="flex gap-4 mt-8">
-    <Button>Get Started</Button>
-    <Button variant="outline">Learn More</Button>
-  </div>
-</section>
-```
+**Fix**: Align hero layout to reading flow (left-aligned headline + concrete product visual on the right), state the specific user and mechanism, and name the exact action in the primary CTA.
 
-**Fix:**
-- Off-center layouts immediately read as human and deliberate
-- Use real copy: specific product name, specific claim, specific user type
-- Replace gradient headline with strong typographic contrast (weight, size, color block)
-- CTAs describe the action: "Start free — no card required" not "Get Started"
-
-### The Rounded-Corner Excess
-AI uses `rounded-2xl` and `rounded-3xl` on everything indiscriminately. Every card, button, avatar, input, and modal has maximum rounding.
-
-**Fix**: Be deliberate. Sharp corners signal technical/precision contexts. Full pill shapes on buttons only if that's a brand choice. Consistent radius from a single design token (`--radius-base: 8px`).
-
-### The Shadow Spaghetti
-AI generates inconsistent shadows across components because it has no design system to reference.
-
-**Slop signal**: `shadow-lg` on cards, `shadow-md` on buttons, `shadow-xl` on modals, `shadow-sm` on inputs — four different values with no system.
-
-**Fix**: Define exactly 3 shadow levels as CSS custom properties:
-```css
---shadow-sm: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
---shadow-md: 0 4px 12px rgba(0,0,0,0.10), 0 2px 4px rgba(0,0,0,0.06);
---shadow-lg: 0 12px 32px rgba(0,0,0,0.12), 0 4px 8px rgba(0,0,0,0.08);
-```
-
-### Lucide/Heroicons as the Only Icons
-Both are great libraries, but when every icon in an interface comes from the same default library with the same stroke weight, it signals out-of-the-box generation.
-
-**Fix**: Either commit fully to one icon system (consistency is good) OR use a less default library for distinct brand feel: Phosphor Icons, Tabler, Radix Icons, or custom SVGs for primary brand moments.
+### The Rounded-Corner Excess & Shadow Spaghetti
+- **Rounded-corner excess**: Putting `rounded-2xl`/`rounded-3xl` on every card, button, input, and badge indiscriminately. Define one consistent radius scale (`--radius-sm: 4px`, `--radius-md: 8px`, `--radius-lg: 12px`).
+- **Shadow spaghetti**: Mixing `shadow-sm`, `shadow-md`, `shadow-lg`, `shadow-xl`, and `shadow-2xl` arbitrarily across sibling components. Define 3 semantic elevation tokens (`--shadow-sm`, `--shadow-md`, `--shadow-lg`) and use crisp 1px borders (`--color-border`) for flat hierarchy instead of heavy drop shadows.
 
 ---
 
-## 5. Animation & Motion Slop
+## 5. Animation, Motion & Accessibility Slop
 
-### The Generic `fadeIn` Applied to Everything
+### Generic `fadeIn` & Missing `prefers-reduced-motion`
+AI attaches generic `fadeIn` / `animate-bounce` / `animate-pulse` keyframes to every section and ignores accessibility preferences.
+
 ```css
-/* AI default — applied to every element indiscriminately */
+/* ❌ AI default — scattered motion, ignores user preference */
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(20px); }
   to   { opacity: 1; transform: translateY(0); }
 }
-.element { animation: fadeIn 0.5s ease; }
+.card { animation: fadeIn 0.5s ease; }
+
+/* ✅ Purposeful motion + mandatory reduced-motion fallback */
+.panel {
+  transition: opacity 180ms ease-out, transform 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 ```
-
-**Fix**: Motion should have purpose. Ask: what is this animation communicating? Entrance order? State change? Cause/effect relationship? If the answer is "it looks modern," remove it.
-
-**Good motion principles:**
-- Stagger reveals to establish reading order (entrance hierarchy)
-- Micro-interactions on actionable elements only (hover, click, focus states)
-- Loading skeletons instead of spinners (content-aware)
-- One well-orchestrated page entrance > 20 scattered fadeIns
 
 ### The `transition: all` Problem
-```css
-/* AI favorite — causes performance issues */
-transition: all 0.3s ease;
-```
+`transition: all 0.3s ease` animates layout properties (`width`, `height`, `padding`) unexpectedly and triggers main-thread layout thrash. Always animate GPU-composited properties (`transform`, `opacity`) or explicit color tokens (`background-color`, `border-color`, `color`).
 
-Transitions expensive properties (width, height, box-shadow) unexpectedly, causing layout thrash.
-
-**Fix**: Be specific about what you're transitioning:
-```css
-transition: background-color 150ms ease, transform 200ms ease, opacity 150ms ease;
-```
+### WCAG 2.2 Baseline Violations (Common in AI UIs)
+- **2.5.8 Target Size (Minimum — Level AA)**: Interactive controls (icon buttons, close `×`, pagination pills) must be at least **24×24 CSS pixels** (44×44px recommended on touch), or have sufficient spacing. AI regularly emits `p-1` icon buttons at 16×16px.
+- **2.4.11 Focus Not Obscured (Minimum — Level AA)**: Sticky headers, floating toolbars, or cookie banners must never hide the currently focused element during keyboard `Tab` navigation (`scroll-margin-top` on focusable anchors/fields).
+- **2.4.7 / 1.4.11 Focus Visibility**: Never write `outline: none` without a clear `:focus-visible` indicator (and preserve transparent/system outline for Windows `forced-colors` mode).
+- **3.3.7 / 3.3.8 Redundant Entry & Accessible Authentication**: Don't force users to re-type already-entered data or block password managers (`paste` disabled on inputs).
 
 ---
 
-## 6. CSS Pattern Slop
+## 6. CSS Pattern Slop (Tailwind v4 & Modern CSS)
 
 ### Inline Style + Tailwind Mixing
 ```jsx
-{/* Slop: mixing systems arbitrarily */}
-<div 
+{/* ❌ Slop: mixing systems arbitrarily */}
+<div
   className="flex items-center gap-4 rounded-lg"
   style={{ backgroundColor: '#6366f1', padding: '16px', borderRadius: '8px' }}
->
+/>
 ```
 
-**Fix**: Pick one system. If Tailwind, use utility classes + `theme()` for custom values. Inline styles for dynamic values only (e.g., computed widths, JS-driven colors).
+**Fix**: Pick one styling system. With **Tailwind CSS v4**, define design tokens directly in CSS using `@theme` (replacing legacy v3 `tailwind.config.js` and `theme()` lookups) and use `bg-linear-to-*` (replacing v3 `bg-gradient-to-*`). Reserve inline `style` strictly for runtime-computed values (e.g., CSS custom property `--progress: 42%` or virtualizer transform offsets).
 
 ### Magic Number Proliferation
 ```css
-/* No system behind these — AI made them up */
+/* ❌ No system behind these — AI made them up */
 margin-top: 47px;
 padding: 13px 22px;
 width: 342px;
 font-size: 17px;
 ```
-
-**Fix**: Use a spacing scale. Tailwind's 4px base (`p-4` = 16px, `p-6` = 24px) or a custom 8-point grid. No off-scale values.
+**Fix**: Use a consistent 4px/8px spacing scale (`rem` tokens) and container queries (`@container`) rather than hardcoded pixel widths.
 
 ### Non-Responsive Defaults
-```css
-/* AI often generates fixed-width layouts */
-width: 800px;
-max-width: 1200px; /* the only responsive constraint */
-```
-
-**Fix**: Mobile-first. Use responsive prefixes in Tailwind (`sm:`, `md:`, `lg:`). Test at 375px, 768px, and 1280px as a minimum.
+Fixed `width: 800px` or desktop-only tables that overflow horizontally on mobile. Design mobile-first, use responsive prefixes (`sm:`, `md:`, `lg:`) or `@container` queries, and verify at `375px`, `768px`, and `1280px`.
 
 ---
 
 ## 7. Missing States (The Invisible Slop)
 
-The most dangerous AI design slop is what's *absent*. AI generates the happy path. Real UIs need all states designed.
+The most dangerous AI design slop is what's *absent*. AI generates the happy path. Real UIs handle every state:
 
-### Required States Checklist
 ```
 Interactive Component States:
-☐ Loading state (skeleton preferred over spinner for content areas)
-☐ Empty state (zero data / first-time user experience)
-☐ Error state (failed request — with a helpful message, not just "Error")
-☐ Disabled state (missing permissions, incomplete prerequisite)
-☐ Success/confirmation state (after destructive or important action)
-☐ Focus state (keyboard navigation — required for accessibility/WCAG)
-☐ Hover state (desktop)
-☐ Active/pressed state
+☐ Loading state (layout-stable skeleton preferred over spinner)
+☐ Empty state (zero data / first-run guidance with clear action)
+☐ Error state (failed request — plain explanation + retry, never bare "Error")
+☐ Disabled state (explains why or avoids dead-end traps)
+☐ Success/confirmation state (non-blocking toast or inline confirmation, undo where possible)
+☐ Focus-visible state (keyboard navigation, WCAG 2.2 AA, unobscured by sticky bars)
+☐ Reduced-motion state (@media (prefers-reduced-motion: reduce))
+☐ Hover & active/pressed states
 
 Form States:
-☐ Untouched / default
+☐ Default / untouched
 ☐ Focused
-☐ Validating (async validation)
-☐ Valid
-☐ Invalid — with specific, helpful error message (not "Invalid input")
-☐ Submitting (disable button, show progress)
+☐ Validating (async check)
+☐ Valid / Invalid (specific inline message linked via aria-describedby)
+☐ Submitting (prevent double-submit, show progress)
 ☐ Submitted / Success
 
 Page-Level States:
-☐ Offline / no internet
-☐ 404 / resource not found
-☐ Unauthorized (401) — with login prompt
-☐ Forbidden (403) — explain why
-☐ Server error (5xx) — with retry option
-☐ Long list (50+ items) — needs pagination or virtualization
-☐ Long text content — truncation with expand option
+☐ Offline / degraded network
+☐ 404 / 401 / 403 / 5xx with recovery path
+☐ Long lists (50+ items — pagination or virtualization)
+☐ Long strings (wrapping or truncation with full value accessible)
 ```
-
-**Fix**: Before shipping any AI-generated UI, walk through each state manually. Missing error states are the #1 source of user-facing bugs in AI-generated frontends.
 
 ---
 
 ## 8. Remediation Principles
 
-### The Brand Token Principle
-Define design tokens *before* generating UI: `--color-primary`, `--color-accent`, `--font-display`, `--font-body`, `--radius-base`, `--shadow-card`. AI will use them consistently if they're in the prompt/context.
-
-### The Purpose Test
-For every visual decision (color, shadow, animation, rounding), ask: "What function does this serve?" Decoration without function = slop. If you can't answer, remove it.
-
-### The Distinctiveness Test
-Screenshot the UI. Put it next to any random SaaS landing page from 2023. Can you tell them apart by brand alone? If not, it's AI aesthetic.
-
-### The States Audit
-Every interactive component needs all its states designed — not just the default active state.
-
-### The Asymmetry Injection
-Introduce one deliberate asymmetry: an off-grid element, a section that breaks the card pattern, an unexpected color in a neutral palette. Humans design with exceptions; AI designs with rules.
+1. **The Brand Token Principle**: Define `@theme` / CSS custom properties (OKLCH colors, font pairing, type scale, spacing, radii, 3 elevation tokens) *before* generating components.
+2. **The Purpose Test**: For every gradient, badge, icon, shadow, and animation, ask: *"What information or affordance does this communicate?"* Pure decoration = cut it.
+3. **The Swap Test**: Cover the logo and place the screenshot next to 5 v0/Lovable templates from 2025–2026. If you can't tell which product it belongs to, it's AI aesthetic.
+4. **The Real-Artifact Rule**: Replace decorative cards and fake vanity metrics with real product output (an interactive preview, actual diff, real schema, or verifiable benchmark).
+5. **The States & Keyboard Audit**: Tab through the entire UI without a mouse and simulate slow/empty/failed responses before shipping.
 
 ---
 
 ## 9. Before / After Examples
 
-### Example 1: Hero Section
+### Example 1: Hero Section (Escaping Both Wave 1 Purple AND Wave 2 Dark-Stone/Amber Clichés)
 
-**BEFORE (AI Slop):**
+**BEFORE (AI Slop — Wave 1 purple gradient + Wave 2 pulsing badge & vanity stats):**
 ```jsx
 <section className="flex flex-col items-center text-center py-24 bg-slate-900">
+  <span className="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 px-3 py-1 text-xs text-indigo-300 mb-6">
+    <span className="h-2 w-2 rounded-full bg-indigo-400 animate-pulse" />
+    ✨ AI-Powered Code Review
+  </span>
   <h1 className="text-6xl font-bold bg-gradient-to-r from-indigo-400 to-purple-500 bg-clip-text text-transparent">
     Ship Faster With AI
   </h1>
@@ -333,64 +307,113 @@ Introduce one deliberate asymmetry: an off-grid element, a section that breaks t
     <button className="bg-indigo-600 text-white px-8 py-3 rounded-full">Get Started</button>
     <button className="border border-slate-600 text-slate-300 px-8 py-3 rounded-full">Learn More</button>
   </div>
-</section>
-```
-
-**AFTER (Distinctive):**
-```jsx
-<section className="py-24 px-8 bg-stone-950">
-  <div className="max-w-5xl">  {/* Left-aligned, not centered */}
-    <span className="font-mono text-xs text-amber-400 tracking-[0.2em] uppercase">
-      Code review infrastructure
-    </span>
-    <h1 className="text-7xl font-black text-stone-50 mt-4 leading-[0.9] tracking-tight">
-      Your AI writes the code.<br />
-      <span className="text-amber-400">We catch the slop.</span>
-    </h1>
-    <p className="text-stone-400 text-lg mt-6 max-w-xl leading-relaxed">
-      Automated detection for the 23 anti-patterns that vibe-coded PRs introduce before they reach production.
-    </p>
-    <button className="mt-8 bg-amber-400 text-stone-950 px-8 py-4 font-bold text-sm tracking-wide hover:bg-amber-300 transition-colors">
-      Connect your repo — free for 30 days
-    </button>
+  <div className="flex gap-12 mt-12 text-slate-300">
+    <div><strong>99.9%</strong> Uptime</div>
+    <div><strong>10,000+</strong> Teams</div>
   </div>
 </section>
 ```
 
-**Changes made**: Left-aligned layout, warm amber/stone palette (not indigo), variable-weight black heading, specific copy, descriptive CTA, monospace label for brand texture.
+**AFTER (Distinctive Editorial + Real Product Proof — Tailwind v4 `@theme` OKLCH tokens):**
+```jsx
+<section className="bg-canvas text-ink border-b border-border">
+  <div className="mx-auto grid max-w-6xl gap-12 px-6 py-20 lg:grid-cols-12 lg:items-center">
+    {/* Left column: clear hierarchy, zero pulsing badges, zero gradient text */}
+    <div className="lg:col-span-6">
+      <p className="text-sm font-medium text-brand">
+        Pull request hygiene for TypeScript &amp; Python repos
+      </p>
+      <h1 className="mt-3 font-serif text-4xl font-semibold tracking-tight text-ink sm:text-5xl leading-[1.08]">
+        Catch leaked listeners, unvalidated payloads, and fake test assertions before merge.
+      </h1>
+      <p className="mt-5 max-w-prose text-base leading-relaxed text-ink-muted">
+        Runs locally in CI in under 400ms with zero cloud upload. Flags 28 high-signal
+        defects common in AI-assisted pull requests and links directly to the fix.
+      </p>
+      <div className="mt-8 flex flex-wrap items-center gap-4">
+        <a
+          href="/install"
+          className="inline-flex min-h-11 items-center rounded-md bg-brand px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-brand-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+        >
+          Install GitHub Action (MIT)
+        </a>
+        <a
+          href="/rules"
+          className="inline-flex min-h-11 items-center px-3 py-2.5 text-sm font-medium text-ink underline decoration-border underline-offset-4 transition-colors hover:decoration-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+        >
+          Browse all 28 rules
+        </a>
+      </div>
+    </div>
 
-### Example 2: Feature Cards → Asymmetric Bento
+    {/* Right column: real product artifact instead of abstract illustration or fake stats */}
+    <figure className="lg:col-span-6 rounded-lg border border-border bg-surface p-5">
+      <figcaption className="flex items-center justify-between border-b border-border pb-3 text-xs text-ink-muted">
+        <span className="font-mono">src/routes/users.ts</span>
+        <span className="font-medium text-red-700">2 critical findings · 180ms</span>
+      </figcaption>
+      <pre className="mt-3 overflow-x-auto font-mono text-xs leading-relaxed text-ink">
+{`L42  CRITICAL  Unvalidated req.body passed to prisma.user.create()
+     → Validate with CreateUserSchema.safeParse(req.body) first.
 
-**BEFORE (AI slop — 3-card grid):**
+L78  CRITICAL  Event listener in useEffect without cleanup
+     → Return () => window.removeEventListener('scroll', onScroll).`}
+      </pre>
+    </figure>
+  </div>
+</section>
+```
+
+**Why this works**: Warm archival-paper OKLCH palette with verified contrast, editorial serif + clean sans pairing, accessible 44px-tall (`min-h-11`) focus-visible controls, real CLI output showing exact product value instead of fake stats or dark-stone/amber bento clichés.
+
+---
+
+### Example 2: Feature Showcase (Replacing Both 3-Card Grid AND Generic Dark Bento)
+
+**BEFORE (AI slop — 3 identical cards or dark mono-eyebrow bento):**
 ```jsx
 <div className="grid grid-cols-3 gap-6">
   {features.map(f => (
     <div key={f.id} className="rounded-2xl bg-white shadow-lg p-6">
-      <f.Icon className="w-8 h-8 text-indigo-600 mb-3" />
-      <h3 className="font-semibold text-lg">{f.title}</h3>
+      <span className="text-2xl">🚀</span>
+      <h3 className="font-semibold text-lg mt-2">{f.title}</h3>
       <p className="text-gray-500 text-sm mt-1">{f.description}</p>
     </div>
   ))}
 </div>
 ```
 
-**AFTER (Asymmetric bento):**
+**AFTER (Ruled editorial specification list — structured, scannable, zero card bloat):**
 ```jsx
-<div className="grid grid-cols-12 gap-3">
-  {/* Primary feature — double width */}
-  <div className="col-span-7 bg-stone-900 rounded-xl p-8 border border-stone-700">
-    <span className="text-xs font-mono text-amber-400 tracking-widest uppercase">Core detection</span>
-    <h3 className="text-2xl font-black text-stone-50 mt-3 leading-tight">{features[0].title}</h3>
-    <p className="text-stone-400 mt-3 leading-relaxed">{features[0].description}</p>
+<section aria-labelledby="checks-heading" className="mx-auto max-w-6xl px-6 py-16">
+  <div className="max-w-xl">
+    <h2 id="checks-heading" className="font-serif text-3xl font-semibold tracking-tight text-ink">
+      What runs on every pull request
+    </h2>
+    <p className="mt-2 text-sm text-ink-muted">
+      Three deterministic passes — no LLM calls required in CI.
+    </p>
   </div>
-  {/* Secondary features */}
-  <div className="col-span-5 grid grid-rows-2 gap-3">
-    {features.slice(1, 3).map(f => (
-      <div key={f.id} className="bg-stone-100 rounded-xl p-6 border border-stone-200">
-        <h3 className="font-bold text-stone-900 text-lg">{f.title}</h3>
-        <p className="text-stone-500 text-sm mt-2">{f.description}</p>
+
+  <dl className="mt-10 divide-y divide-border border-y border-border">
+    {checks.map((check, i) => (
+      <div key={check.id} className="grid gap-4 py-6 sm:grid-cols-12 sm:items-baseline">
+        <dt className="sm:col-span-4 flex items-baseline gap-3">
+          <span className="font-mono text-xs tabular-nums text-ink-muted">
+            {String(i + 1).padStart(2, '0')}
+          </span>
+          <span className="text-base font-semibold text-ink">{check.title}</span>
+        </dt>
+        <dd className="sm:col-span-5 text-sm leading-relaxed text-ink-muted">
+          {check.description}
+        </dd>
+        <dd className="sm:col-span-3 sm:text-right font-mono text-xs text-ink">
+          {check.exampleRule}
+        </dd>
       </div>
     ))}
-  </div>
-</div>
+  </dl>
+</section>
 ```
+
+**Why this works**: Semantic `<dl>` markup, crisp hairline dividers (`divide-border`) instead of redundant box-shadows, `tabular-nums` alignment, and real rule names instead of decorative emojis or generic cards.

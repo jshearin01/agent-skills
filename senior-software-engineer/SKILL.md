@@ -15,7 +15,7 @@ This skill encodes 20+ years of accumulated wisdom from high-performing software
 - System design → Part 5
 - Orchestrating subagents / delegating technical work → Part 6
 - Coordinating parallel agents / reviewing outputs → Part 8
-- Anti-pattern and pattern quick reference → Parts 9, 10
+- Anti-pattern and pattern quick reference → Parts 7, 9
 - Deep dives → `references/` folder
 - Automated tools → `scripts/` folder
 
@@ -46,7 +46,7 @@ Build abstractions only after three concrete examples confirm the pattern. Befor
 **Fix:** Build only what you need now. Design for *change*, not specific predicted changes.
 
 ### Premature Optimization
-Measure before optimizing. 95% of performance problems live in 5% of the code. Building a Redis cache for a system with 100 users is waste.
+Measure before optimizing. 95% of performance problems live in 5% of the code. Building a Redis/Valkey cache for a system with 100 users is waste.
 
 **Fix:** Make it work → make it right → measure → optimize the actual bottleneck.
 
@@ -84,9 +84,9 @@ Systems where everything calls everything else resist change. Changing one compo
 
 **Defensive Defaults and Fail-Safe Design** — Every network call has a timeout. Circuit breakers stop cascade failures. Graceful degradation keeps core functionality alive when peripherals fail. Idempotent operations are always safe to retry.
 
-**Observability as First-Class Citizen** — Structured logs (machine-readable, with request IDs), business + technical metrics, distributed traces. Test: Can you answer "is the system healthy right now?" without SSH access?
+**Observability as First-Class Citizen** — Structured logs (machine-readable, with request/trace IDs), business + technical metrics, and distributed traces via vendor-neutral **OpenTelemetry (OTel)**. Test: Can you answer "is the system healthy right now?" without SSH access?
 
-**Feature Flags** — Ship code before enabling it for users. Enable for 1% before 100%. Kill misbehaving features instantly. Feature flags separate deployment from release.
+**Feature Flags** — Ship code before enabling it for users. Enable for 1% before 100%. Kill misbehaving features instantly. Feature flags separate deployment from release; prefer vendor-neutral **OpenFeature** SDKs to avoid lock-in.
 
 **Dual-Write Migration** — Write to old and new simultaneously → validate → switch reads → stop writing to old → clean up. Never run data migrations without a rollback path at every step.
 
@@ -120,6 +120,20 @@ Test behavior, not implementation. Tests that break on refactors are testing the
 **What demands tests:** Business logic with multiple branches, money/security/integrity code, anything that's broken before, anything non-obvious.
 
 **The fragile test signal:** Tests that break on variable renames, depend on execution order, or mirror implementation details are worse than no tests. Fix them aggressively.
+
+### Reviewing AI-Assisted Pull Requests
+AI coding agents accelerate output but introduce distinct failure modes that traditional reviews miss. Explicitly check AI-authored diffs for:
+- **Slopsquatting & dependency hallucinations:** Verify every newly added package exists on the real registry, has legitimate maintainer history, and is not an AI-hallucinated name registered by an attacker.
+- **Hallucinated APIs, flags, and config keys:** Confirm library methods, CLI flags, HTTP headers, and schema fields actually exist in the pinned dependency version rather than trusting plausible-looking calls.
+- **Weakened or gamed tests:** Watch for deleted assertions, overly permissive mocks, tautologies (`assert True`, `expect(res).toBeDefined()`), or skipped tests added to make CI green.
+- **Silent mock/default fallbacks:** Reject `try/catch` blocks that swallow failures and return hardcoded placeholder data instead of propagating errors or failing closed.
+- **Unresolved-assumptions check:** Require the PR description (or agent summary) to list every assumption made about edge cases, auth, concurrency, and failure modes — hidden assumptions are production bugs.
+
+### Modern Quality Tooling
+Automate mechanical feedback so human reviews stay focused on architecture, correctness, and risk:
+- **Fast unified lint & format:** Use `ruff` (Python) or `biome` (JS/TS) in pre-commit and CI instead of slow, fragmented linter chains.
+- **Property-based testing:** Use `Hypothesis` (Python) or `fast-check` (TS/JS) on parsers, state machines, and billing/invariant logic to find edge cases humans never write by hand.
+- **Mutation testing:** Periodically run `mutmut` (Python) or `Stryker` (JS/TS) on critical modules to verify tests actually fail when logic is perturbed, rather than chasing vanity line-coverage percentages.
 
 ---
 
@@ -161,7 +175,7 @@ Assign each subagent exactly one well-scoped task. Agents that do "implement the
 Tell subagents *what* outcome is required and *what constraints* apply. Don't prescribe *how* to achieve it unless there's a specific reason. Allow the subagent to find the best path within the contract.
 
 **Good delegation:**
-> "Implement a POST /users endpoint. It must validate email format, hash passwords with bcrypt, store to the users table, and return 201 with the user object (no password). Use the existing Express router pattern in routes/. Write tests for the happy path and duplicate-email case."
+> "Implement a POST /users endpoint. It must validate email format, hash passwords with Argon2id, store to the users table, and return 201 with the user object (no password). Use the existing Express router pattern in routes/. Write tests for the happy path and duplicate-email case."
 
 **Bad delegation:**
 > "Write a user registration endpoint."
@@ -256,6 +270,8 @@ When a task requires scope expansion ("to implement X, I also need to change Y a
 | Canary Deploy | Limiting blast radius of risky deployments |
 | Blue-Green Deploy | Zero-downtime deployments with instant rollback |
 | Saga Pattern | Distributed transactions across services |
+| Transactional Outbox | Atomic DB state + event publishing without dual-write loss |
+| Durable Execution | Crash-resilient multi-step workflows and long-running orchestration (Temporal, Restate) |
 | CQRS | Complex domains with separate read/write needs |
 | ADR | Every significant architectural decision |
 | Retry + Exponential Backoff | Transient failures in distributed systems |

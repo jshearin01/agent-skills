@@ -1,716 +1,208 @@
 # LLM Coding Agents Context
 
-Understanding different AI coding agents and their capabilities to optimize PRD specifications.
+Understanding modern AI coding agents, their instruction/skill systems, context limits, and MCP trade-offs so your PRDs work reliably across tools.
 
-## Agent Autonomy Levels
+## Agent Execution Modes & Autonomy
 
-### Level 1-2: Basic Autocomplete
-- Single-line code completion
-- Context: Few lines around cursor
-- Examples: Basic GitHub Copilot, TabNine
-- **PRD Optimization:** Not applicable (doesn't consume PRDs)
+Modern coding agents span four practical operating modes (most flagship tools now support multiple modes simultaneously):
 
-### Level 3: Supervised Agents
-- Multi-file read/write capability
-- Request permission at each step
-- Human-in-the-loop for every action
-- Examples: Cursor Agent Mode, Windsurf IDE, Cline
-- **PRD Optimization:**
-  - Clear step-by-step instructions
-  - Explain each step's purpose
-  - Include verification points
-  - Specify when to ask for permission
+| Mode | Characteristics | How to Optimize Your PRD |
+|------|----------------|--------------------------|
+| **Inline / Tab Assist** | Fast autocomplete and single-file edits | Not PRD-driven; relies on strong types and nearby code |
+| **Interactive / Supervised Agent** | Multi-file edits with human approval per step or diff review (e.g., Cursor Agent, Windsurf, GitHub Copilot Agent Mode, Cline/Roo Code) | Clear vertical slices, explicit file targets, concrete code patterns, fast verification commands |
+| **Autonomous Local / CLI Agent** | Plans, edits, runs tests/linters, iterates via terminal & hooks (e.g., Claude Code, Codex CLI, Gemini CLI, OpenCode, Aider, Antigravity) | Lean vertical slices (5–12 reqs), `feature_list.json` state, deterministic hooks, fresh-context subagent review |
+| **Background / Cloud Autonomous Agent** | Runs asynchronously in isolated sandboxes/worktrees and opens PRs (e.g., Codex Cloud, GitHub Copilot Coding Agent, Devin, Cursor Background Agents, Kiro) | Self-contained specs, explicit setup/test scripts, strict non-goals, disjoint file ownership, zero undocumented env assumptions |
 
-### Level 4: Autonomous Agents
-- Execute multi-step plans with minimal supervision
-- Iterate on failures independently
-- Complete entire features
-- Humans review outcomes, not every action
-- Examples: Claude Code, Aider, Devin AI
-- **PRD Optimization:**
-  - Phased specifications (30-50 requirements)
-  - Explicit success criteria
-  - Self-verification instructions
-  - Clear boundaries and constraints
+---
 
-### Level 5: Experimental Fully Autonomous
-- Operate for hours/days on complex projects
-- Minimal human direction
-- Not production-ready yet (context limitations, brittleness)
-- **PRD Optimization:** Not recommended for production use
-
-**Most practical tools in 2025: Level 3-4**
-
-## Major Coding Agents
+## Major Coding Agents & Harnesses
 
 ### Claude Code
+- **CLI command:** `claude` (NOT `claude code`)
+- **Capabilities:** Terminal/IDE autonomous agent with Plan Mode, adaptive extended thinking, native subagents, deterministic hooks (`PreToolUse`/`PostToolUse`), MCP with deferred tool search, and parallel `git worktrees`.
+- **Instruction & skill files:**
+  - `CLAUDE.md` (hierarchical: org → repo root → subdirectory)
+  - `.claude/rules/*.md` (optional path-scoped rules with YAML frontmatter)
+  - `.claude/skills/` and open `.agents/skills/` (`SKILL.md`)
+  - Supports referencing `AGENTS.md` cleanly (or keeping `AGENTS.md` as the cross-tool canonical file and importing it from `CLAUDE.md`)
 
-**Type:** Terminal-first autonomous agent (Level 4)
+````markdown
+## Example `CLAUDE.md`
+Read `AGENTS.md` for full repository architecture, stack, and commands.
 
-**Key Capabilities:**
-- 200k token context window (reliable, doesn't reduce)
-- Deep codebase reasoning and navigation
-- Multi-step autonomous workflows
-- Excellent at tests and version control
-- Plan Mode for complex tasks
-- Extended Thinking for deep reasoning
-- Subagents for specialized tasks
+## Claude Code Workflow
+- Run tests via `npx vitest run` after every behavioral change.
+- For multi-requirement slices, track progress in `docs/specs/feature_list.json`.
+- Before finishing a slice, invoke a fresh-context reviewer subagent on `git diff`.
+````
 
-**Context System:**
-- Reads CLAUDE.md files (hierarchical)
-- Supports AGENTS.md (via symlink or directive)
-- .claude/rules/ for path-specific instructions
-- .claude/skills/ for reusable procedures
-- Cascading context: enterprise → project → local
-
-**PRD Optimization:**
-```markdown
-## For Claude Code
-
-### Context Files
-Create CLAUDE.md in project root:
-```markdown
-# Project Context
-
-See @AGENTS.md for detailed project information.
-
-## Quick Reference
-- Tech stack: Node.js 20, TypeScript, PostgreSQL
-- Test command: npm test
-- Build command: npm run build
-- Standards: See @.ai/standards/
-```
-
-### Leverage Strengths
-- Multi-file refactoring: Specify all files to modify
-- Test iteration: Let it run tests and fix failures
-- Commit messages: Allow it to generate detailed commits
-- Documentation: Have it update docs automatically
-
-### Example PRD Section
-```markdown
-## Implementation Steps
-
-1. Create database migration:
-   - File: migrations/003-add-sessions.sql
-   - Add sessions table with columns from @database/schema.sql
-
-2. Create session model:
-   - File: backend/models/session.ts
-   - Follow pattern in @backend/models/user.ts
-
-3. Implement session service:
-   - File: backend/services/session.ts
-   - Methods: create, validate, invalidate, cleanup
-   - Tests: backend/services/session.test.ts
-
-4. Add middleware:
-   - File: backend/middleware/session.ts
-   - Validate session on protected routes
-
-5. Run tests and iterate until all pass
-6. Generate commit with conventional commits format
-```
-
-**Execution:**
 ```bash
-claude code  # In project directory
-# Agent reads CLAUDE.md, understands context, executes plan
+claude  # Launch in repository root
 ```
+
+### OpenAI Codex (Codex CLI & Codex Cloud)
+- **Capabilities:** Local terminal agent (`codex`) and cloud sandbox agent for parallel async PRs; uses strong reasoning models with native shell/test execution and isolated cloud containers.
+- **Instruction & skill files:** Native `AGENTS.md` (root + nested subdirectories) and `.agents/skills/` (`SKILL.md`).
+- **PRD tip:** Provide reproducible setup/test commands (`npm ci && npm test`) so cloud sandboxes can verify every slice without manual intervention.
 
 ### Cursor
+- **Capabilities:** AI-native IDE supporting interactive Agent Mode, Plan Mode, parallel background agents, inline diffs, and multi-model selection (200K–1M+ contexts depending on selected model).
+- **Instruction & skill files:**
+  - **Native `AGENTS.md`** supported directly at repo root and nested directories.
+  - **Path-scoped rules:** `.cursor/rules/*.mdc` with YAML frontmatter (`description`, `globs`, `alwaysApply`). Do **not** use the deprecated root `.cursorrules` file or symlink to `.cursorrules`.
 
-**Type:** IDE-integrated supervised agent (Level 3)
-
-**Key Capabilities:**
-- VS Code-based familiar interface
-- 128K context (normal), 200K context (max mode - may reduce for performance)
-- Agent modes: Ask, Manual, Agent
-- Tab completion and inline edits
-- Background agent execution
-- GUI-first experience
-
-**Context System:**
-- Reads .cursorrules files
-- Supports AGENTS.md
-- .cursor/rules/ for path-specific rules (with frontmatter)
-- Custom documentation injection
-- RAG-like system on local filesystem
-
-**PRD Optimization:**
-```markdown
-## For Cursor
-
-### Context Files
-Create .cursorrules in project root (or symlink to AGENTS.md):
+````markdown
+## Example `.cursor/rules/backend-api.mdc`
 ```markdown
 ---
-title: Project Rules
-description: Core development standards
+description: Express 5 API conventions and Argon2id/Zod validation rules
+globs:
+  - "backend/api/**/*.ts"
+alwaysApply: false
 ---
 
-# Tech Stack
-- Backend: Express.js + TypeScript
-- Database: PostgreSQL with TypeORM
-- Testing: Jest
-
-# Standards
-- See @.ai/standards/coding-standards.md
-- All functions need JSDoc
-- Use AppError for error handling
-
-# Commands
-- Test: npm test
-- Build: npm run build
-- Lint: npm run lint
+- Use Express 5 async handlers; throw typed `AppError` from `backend/utils/errors.ts`.
+- Validate all request payloads with Zod schemas before calling services.
+- Run `npx vitest run tests/api/` after modifying any route.
 ```
+````
 
-### Leverage Strengths
-- Visual file editing: Specify exact changes needed
-- Inline completions: Provide examples to autocomplete
-- GUI workflow: User can review changes in editor
-- Quick iterations: Fast feedback loop
+### GitHub Copilot (Agent Mode & Coding Agent)
+- **Capabilities:** Far beyond line autocomplete — includes IDE **Agent Mode** (multi-file edits + terminal test loops) and asynchronous **Copilot Coding Agent** (picks up GitHub Issues in GitHub Actions sandboxes and opens draft PRs).
+- **Instruction & skill files:**
+  - Native `AGENTS.md`
+  - `.github/copilot-instructions.md` (repo-wide instructions)
+  - `.github/instructions/*.instructions.md` with `applyTo` glob frontmatter for path-specific rules
 
-### Example PRD Section
+````markdown
+## Example `.github/instructions/backend.instructions.md`
 ```markdown
-## File Modifications
+---
+applyTo: "backend/**/*.ts"
+---
+- Target Node.js 24/26 LTS, Express 5, PostgreSQL 17/18, and Vitest.
+- Hash passwords with Argon2id; never log secrets or tokens.
+```
+````
 
-### backend/api/routes/auth.ts
-Add these routes after existing routes:
-```typescript
-router.post('/register', validateInput, authController.register);
-router.post('/verify-email', authController.verifyEmail);
+### Gemini CLI & Antigravity
+- **Gemini CLI:** Open-source terminal agent (`gemini`) backed by Gemini's 1M+ token context window; reads `GEMINI.md` and `AGENTS.md`, supports MCP servers and custom extensions/skills.
+- **Antigravity:** Agent-first development environment with multi-agent orchestration, browser verification, structured artifacts, workspace rules, and open `SKILL.md` skills.
+
+### Windsurf, Cline / Roo Code, OpenCode, Kiro & Aider
+- **Windsurf:** AI IDE with Cascade autonomous multi-file workflows, `.windsurf/rules/`, and MCP support.
+- **Cline / Roo Code:** Open-source VS Code autonomous agents supporting bring-your-own-model, custom modes (Architect/Code/Review), `.clinerules/`, and MCP.
+- **OpenCode:** Open-source terminal coding agent supporting multiple LLM providers, native `AGENTS.md`, `.agents/skills/`, and LSP integration.
+- **Kiro:** Spec-driven IDE explicitly structured around `requirements.md` → `design.md` → `tasks.md` with automated agent hooks.
+- **Aider:** Mature open-source CLI pair programmer (`aider`) with strong git diff/commit workflows and `.aider.conf.yml` multi-model support.
+
+### Devin
+- **Capabilities:** Cloud autonomous software engineer with its own shell, editor, browser, Slack/Linear/GitHub integrations, and multi-session issue execution.
+- **Pricing tiers (consistent across plans):** Starts with pay-as-you-go **Core** (~$20/month prepaid ACUs for individual/light usage) and scales to **Team / Enterprise** plans (~$500+/month for higher ACU capacity, concurrency, and org controls).
+- **PRD tip:** Best suited for well-scoped, self-verifiable vertical slices or backlog issues with explicit test suites and CI checks.
+
+---
+
+## Cross-Tool Instruction & Skill Standards
+
+Avoid proprietary folders like `.ai/` or editor-specific `@file` syntax in shared PRDs. Standardize on portable repository paths:
+
+```text
+project/
+├── AGENTS.md                           # Universal cross-agent instructions (always kept concise)
+├── CLAUDE.md                           # Optional thin wrapper importing AGENTS.md (if using Claude Code)
+├── .agents/
+│   └── skills/                         # Open Agent Skills (SKILL.md) — progressively disclosed
+│       ├── api-endpoints/SKILL.md
+│       └── db-migrations/SKILL.md
+├── .cursor/
+│   └── rules/                          # Optional Cursor-specific *.mdc path rules
+│       └── backend-api.mdc
+├── .github/
+│   ├── copilot-instructions.md         # Optional GitHub Copilot repo instructions
+│   └── instructions/
+│       └── backend.instructions.md     # Path-scoped Copilot rules (applyTo)
+└── docs/
+    ├── standards/                      # Coding, API, and security standards
+    ├── adr/                            # Architecture Decision Records
+    └── specs/                          # Active PRD slices + feature_list.json
 ```
 
-### backend/controllers/auth.ts
-Add these controller methods:
-```typescript
-async register(req, res, next) {
-  // Implementation follows pattern from login method above
-  // 1. Validate input
-  // 2. Check if user exists
-  // 3. Hash password
-  // 4. Create user
-  // 5. Send verification email
-  // 6. Return success
-}
-```
+> **Path-reference portability note:** Write file references as standard Markdown paths in backticks (e.g., `` `database/schema.sql` ``). `@file` mention syntax is a UI shortcut specific to certain clients (like Cursor or Claude Code) and is not universally parsed across all agents.
 
-Expected output shows file diffs for review before accepting.
-```
+### Open Agent Skills (`.agents/skills/`)
+Instead of cramming every convention into `AGENTS.md`, package domain workflows as **Agent Skills** (`SKILL.md` with `name` + `description` YAML frontmatter):
+- Agents keep only skill names/descriptions in base context (~50–100 tokens each).
+- Full instructions and templates load **only when a task matches**, preventing context rot across unrelated slices.
 
-### Devin AI
+### Concise `AGENTS.md` Example
 
-**Type:** Fully autonomous software engineer (Level 4)
-
-**Key Capabilities:**
-- Natural language interface
-- Plans, codes, tests, deploys complete features
-- Multi-day autonomous execution
-- Accessible to non-technical stakeholders
-- Full-stack project handling
-
-**Context System:**
-- Natural language specifications
-- Can access documentation
-- Web research capability
-- Integration with various tools
-
-**Pricing:** ACU-based (starts ~$20/month prepaid)
-
-**PRD Optimization:**
-```markdown
-## For Devin
-
-### Natural Language Specification
-Write PRDs in plain, descriptive language:
-
-"Create a user authentication system with the following capabilities:
-
-1. Users can register with email and password
-2. Passwords must be at least 8 characters with uppercase, lowercase, and numbers
-3. Send verification email after registration
-4. Users can log in with verified accounts
-5. Issue JWT tokens that expire after 24 hours
-6. Protected endpoints require valid JWT
-
-Technical requirements:
-- Use PostgreSQL for data storage
-- Use bcrypt for password hashing (12 rounds)
-- Use nodemailer for emails
-- Use jsonwebtoken for JWT
-- Write tests with Jest (>85% coverage)
-- Follow RESTful API design
-
-Success criteria:
-- All tests pass
-- API responds in <200ms
-- No security vulnerabilities
-- Comprehensive documentation"
-
-### Leverage Strengths
-- High-level specifications work well
-- Can research and choose implementations
-- Handles full project lifecycle
-- Good for stakeholder-driven development
-
-### Considerations
-- Higher cost than other agents
-- Less control over implementation details
-- Best for complete features vs. specific modifications
-```
-
-### Aider
-
-**Type:** Terminal CLI autonomous agent (Level 4)
-
-**Key Capabilities:**
-- Editor-agnostic (works with any IDE)
-- Supports multiple LLM backends (Claude, GPT-4, DeepSeek, local models)
-- Git integration
-- Mature open-source tool
-- Cost-effective (pay only for LLM API usage)
-
-**Context System:**
-- Reads .aider.conf.yml for configuration
-- Can use AGENTS.md
-- Git integration for context
-- Map/plan/edit workflow
-
-**PRD Optimization:**
-```markdown
-## For Aider
-
-### Configuration File
-Create .aider.conf.yml:
-```yaml
-model: claude-opus-4
-edit-format: diff
-auto-commits: true
-test-cmd: npm test
-lint: true
-```
-
-### Leverage Strengths
-- Git integration: Specify commit requirements
-- Model flexibility: Use best model for task
-- Terminal-native: Great for automation
-- Open source: Customizable workflows
-
-### Example PRD Section
-```markdown
-## Implementation Requirements
-
-Run implementation in this order:
-1. Create models: `aider --message "Create User model in models/user.ts following TypeORM patterns"`
-2. Create service: `aider --message "Create UserService in services/user.ts with register and login methods"`
-3. Add tests: `aider --message "Add comprehensive tests for UserService"`
-4. Create API: `aider --message "Create /api/auth routes using the UserService"`
-
-After each step, verify:
-- Tests pass: `npm test`
-- Linting passes: `npm run lint`
-- Types check: `npm run typecheck`
-```
-
-## Context File Systems
-
-### AGENTS.md (Universal Standard)
-
-**Purpose:** Cross-tool standard for AI-specific instructions
-
-**Supported By:** Claude Code, Cursor, GitHub Copilot, Gemini CLI, Codex
-
-**Best Practices:**
-```markdown
+````markdown
 # AGENTS.md
 
-## Project Overview
-Brief description of the project and its purpose.
+## Stack & Runtime
+- Node.js 24/26 LTS, TypeScript (`strict: true`), Express 5
+- PostgreSQL 17/18, Valkey 8 / Redis 8
+- Tests: Vitest (`npx vitest run`), OpenAPI 3.1
 
-## Tech Stack
-- List all technologies and versions
-- Include framework choices
-- Document build tools
-
-## Project Structure
-```
-src/
-  api/       # REST API endpoints
-  services/  # Business logic
-  models/    # Data models
-  utils/     # Helper functions
-```
-
-## Development Commands
+## Verification Commands
 ```bash
-npm test           # Run all tests
-npm run lint       # Check code quality
-npm run build      # Production build
-npm run dev        # Development server
+npm test            # Vitest suite
+npm run typecheck   # tsc --noEmit
+npm run lint        # ESLint
+npm run build       # Production build
 ```
 
-## Coding Standards
-- TypeScript strict mode
-- ESLint with our config
-- Prettier for formatting
-- Conventional commits
+## Key References (Read On Demand)
+- Coding & error standards: `docs/standards/coding-standards.md`
+- Database schema: `database/schema.sql`
+- Architecture decisions: `docs/adr/`
+- Active slice & status: `docs/specs/feature_list.json`
+````
 
-## Testing Strategy
-- Unit tests for all services
-- Integration tests for APIs
-- E2E tests for critical flows
-- Coverage minimum: 85%
-
-## Common Patterns
-See @.ai/patterns/ for reusable code patterns.
-
-## Architecture Decisions
-See @docs/adr/ for architecture decision records.
-```
-
-**Progressive Disclosure:**
-Use nested AGENTS.md files for module-specific context:
-```
-project/
-  AGENTS.md                    # Root context
-  backend/
-    AGENTS.md                  # Backend-specific context
-    api/
-      AGENTS.md                # API-specific context
-```
-
-**Integration Pattern:**
-```bash
-# Create symlinks for multi-tool compatibility
-ln -s AGENTS.md CLAUDE.md
-ln -s AGENTS.md .cursorrules
-```
-
-### CLAUDE.md (Claude Code Specific)
-
-**Purpose:** Hierarchical memory for Claude Code
-
-**Structure:**
-```markdown
-# CLAUDE.md
-
-See @AGENTS.md for project details.
-
-## Claude Code Specific
-
-### Skills
-This project uses these Claude Code skills:
-- authentication-patterns (@.claude/skills/auth/)
-- testing-helpers (@.claude/skills/testing/)
-
-### Subagents
-Available specialized agents:
-- @bugbot: Focuses on finding and fixing bugs
-- @testbot: Writes comprehensive tests
-- @docbot: Updates documentation
-
-### Workflow
-1. Read requirements from @docs/current-sprint.md
-2. Implement following @.ai/standards/
-3. Test with `npm test`
-4. Commit using conventional commits
-```
-
-### .cursorrules (Cursor Specific)
-
-**Purpose:** Cursor IDE configuration
-
-**Format:** MDX with frontmatter
-```markdown
----
-title: Project Rules
-description: Development standards for this project
-tags: [typescript, nodejs, react]
-auto-attach: "**/*.{ts,tsx,js,jsx}"
-type: always
 ---
 
-# Project Standards
+## Context Windows & Effective Context Management
 
-## File Organization
-- Components in `components/`
-- Utilities in `utils/`
-- Types in `types/`
+### Modern Capability Tiers (Evergreen)
+- **Standard / High-Speed Frontier Tier (200K–400K+ tokens):** Fast coding loops, routine slices, subagent exploration, and verification.
+- **Deep Reasoning / Frontier Tier (200K–1M+ tokens):** Architecture planning, complex multi-file refactors, tricky debugging, and independent code review.
+- **Ultra-Long-Context Tier (1M+ tokens):** Whole-repo analysis, massive log audits, and cross-document synthesis.
 
-## Naming Conventions
-- Components: PascalCase
-- Functions: camelCase
-- Constants: UPPER_SNAKE_CASE
+### Effective Context vs. Raw Window
+Even when a model accepts 200K–1M+ tokens, **effective context degrades well before the limit** ("context rot"):
+- Keep active instruction sets concise and relevant to the current slice.
+- Clear or start a fresh session between vertical slices (`/clear` or new session).
+- Offload state to `docs/specs/feature_list.json` and `git` rather than relying on long conversation histories.
+- Keep static repo instructions (`AGENTS.md`) stable so provider **prompt caching** saves 50–90% of input tokens across turns.
 
-## Code Style
-Follow @.ai/standards/code-style.md
-```
+---
 
-**Path-Specific Rules:**
-```
-.cursor/
-  rules/
-    always/
-      base-rules.md         # Always loaded
-    auto-attach/
-      api-*.md             # Loaded for API files
-      component-*.md       # Loaded for components
-    manual/
-      advanced.md          # Load with @advanced
-```
+## Tool Integration & MCP Context-Budget Trade-offs
 
-### Copilot Instructions
+**MCP (Model Context Protocol)** connects coding agents to databases, issue trackers, browsers, and internal APIs. However, MCP comes with a real **context-budget trade-off**:
 
-**Purpose:** GitHub Copilot configuration
+- **The MCP schema tax:** Connecting 5–10 MCP servers eagerly can inject 20K–60K+ tokens of tool JSON schemas into every single turn, shrinking effective context and degrading tool selection.
+- **When to prefer plain CLIs over MCP:** If the agent already has a terminal (e.g., `gh`, `psql`, `curl`, `jq`, `vitest`), a thin CLI tool uses **zero upfront prompt tokens** and composes naturally with shell pipes and scripts.
+- **When MCP wins:** Remote multi-tenant OAuth 2.1 services, browser/DOM automation, IDE diagnostics, or environments without direct CLI/network credentials.
+- **Mitigating MCP bloat:** Enable **deferred tool search / dynamic loading** (where supported by the harness), scope MCP servers per project/role, or expose high-volume operations via programmatic/sandboxed scripts.
 
-**Location:** `.github/copilot-instructions.md`
+````markdown
+## Example PRD Section: External Tool Access
 
-**Format:**
-```markdown
-# GitHub Copilot Instructions
+- **GitHub:** Prefer `gh` CLI in sandbox (`gh pr create`, `gh issue view`) — zero schema overhead.
+- **PostgreSQL (local test DB):** Use `psql "$TEST_DATABASE_URL"` or migration scripts.
+- **Remote Issue Tracker / Browser E2E (MCP):** Enable only when needed for the active slice; do not attach unrelated MCP servers.
+````
 
-## Project Context
-This is a Node.js backend API using TypeScript, Express, and PostgreSQL.
+---
 
-## Code Preferences
-- Use async/await, not callbacks
-- Prefer functional programming
-- Use TypeScript strict mode
-- Follow ESLint rules
+## Agent Selection Quick Guide
 
-## Test Preferences
-- Use Jest for testing
-- Write tests in .test.ts files
-- Aim for >85% coverage
-- Test both happy and error paths
-
-## Common Patterns
-Error handling:
-```typescript
-try {
-  const result = await operation();
-  return result;
-} catch (error) {
-  throw new AppError(error.message, 'ERROR_CODE', 500);
-}
-```
-```
-
-## Context Window Management
-
-### Understanding Context Limits
-
-**Frontier Models (2025):**
-- Claude Opus/Sonnet: ~200k tokens
-- GPT-4 Turbo: ~128k tokens
-- Gemini Pro: ~1M tokens (highest)
-
-**Effective Instruction Limit: 150-200 instructions**
-- Beyond this, performance degrades
-- Think of context as limited "attention budget"
-- Retrieval performance decreases with each token
-
-### Context Engineering Strategies
-
-**1. Progressive Disclosure**
-```markdown
-Don't load everything at once. Instead:
-
-"For database schema, see @database/schema.sql"
-"For API patterns, reference @backend/api/users.ts"
-"For auth implementation, read @.ai/guides/authentication.md"
-
-The agent loads only when needed.
-```
-
-**2. Hierarchical Context**
-```
-project/
-  AGENTS.md                 # High-level context (always loaded)
-  .ai/
-    standards/
-      coding-standards.md   # Load when writing code
-      api-design.md         # Load when creating APIs
-      testing.md            # Load when writing tests
-    patterns/
-      authentication.md     # Load for auth features
-      caching.md           # Load for caching features
-    guides/
-      setup.md             # Load for initial setup
-```
-
-**3. Context Compaction**
-```markdown
-# Instead of this (wasteful):
-## Background
-[5 paragraphs about company history]
-
-## Previous Attempts
-[Long story about past failures]
-
-## Requirements
-[Actual requirements]
-
-# Do this (efficient):
-## Requirements
-[Detailed requirements]
-
-## Additional Context
-For background, see @docs/background.md (load only if needed)
-```
-
-**4. Clear Context Between Tasks**
-```markdown
-After completing Phase 1, start a new conversation for Phase 2.
-This prevents Phase 1 context from cluttering Phase 2 implementation.
-
-Or use:
-- `/clear` command (Claude Code)
-- New chat tab (Cursor)
-```
-
-**5. Reference Don't Duplicate**
-```markdown
-❌ Duplicate database schema in PRD
-✅ "Use schema from @database/schema.sql"
-
-❌ Copy entire coding standards
-✅ "Follow @.ai/standards/coding-standards.md"
-
-❌ Repeat API examples
-✅ "Follow pattern in @backend/api/users.ts"
-```
-
-### Measuring Context Usage
-
-**Approximate token counts:**
-- 1 token ≈ 4 characters or 0.75 words
-- Typical function: 100-300 tokens
-- PRD phase: 1,000-3,000 tokens
-- Large file: 5,000-10,000 tokens
-
-**Context budget example (200k tokens):**
-- System prompt: 20k tokens (10%)
-- AGENTS.md: 2k tokens (1%)
-- PRD current phase: 3k tokens (1.5%)
-- Referenced files: 10k tokens (5%)
-- Conversation history: 15k tokens (7.5%)
-- **Available for work: 150k tokens (75%)**
-
-## Tool Integration (MCP)
-
-### Model Context Protocol
-
-**Purpose:** Standardized protocol for LLM tool integration
-
-**Enables:**
-- Database queries
-- API calls
-- File system operations
-- External service integration
-
-**PRD Integration:**
-```markdown
-## Available Tools (MCP)
-
-This project has MCP servers configured for:
-
-### Database (PostgreSQL MCP)
-Query database directly:
-```
-Available operations:
-- SELECT queries (read-only by default)
-- INSERT for test data
-- Schema inspection
-
-Rate limits: 100 queries/minute
-```
-
-### GitHub MCP
-Interact with GitHub:
-```
-Available operations:
-- Create issues
-- Create PRs
-- Search code
-- Fetch file contents
-
-Authentication: Uses GITHUB_TOKEN from environment
-```
-
-### Slack MCP
-Send notifications:
-```
-Available operations:
-- Post messages
-- Send alerts
-- Update status
-
-When to use: Notify team when deployment completes
-```
-
-## When to Use
-The agent can use these tools during implementation.
-Specify when tools should be used:
-
-"After successful deployment, use Slack MCP to notify #engineering channel"
-"Use GitHub MCP to create issue if tests fail"
-"Query database using MCP to verify migration succeeded"
-```
-
-## Agent Selection Guide
-
-**Choose Claude Code when:**
-- Terminal workflow preferred
-- Complex multi-file refactoring needed
-- Deep codebase understanding required
-- Test-driven development approach
-- Autonomous execution desired
-- Cost-conscious (pay per use)
-
-**Choose Cursor when:**
-- IDE integration preferred
-- Visual feedback desired
-- Frequent human oversight needed
-- Learning AI coding (supervised)
-- Team uses VS Code
-
-**Choose Devin when:**
-- Non-technical stakeholders driving development
-- Complete feature implementation needed
-- Budget allows ($500+/month)
-- Minimal technical oversight available
-- Full lifecycle automation desired
-
-**Choose Aider when:**
-- Open source preferred
-- Model flexibility needed (can use any LLM)
-- Terminal workflow comfortable
-- Budget constrained
-- Customization needed
-
-## Summary
-
-**PRD optimization by agent type:**
-
-**For Autonomous Agents (Claude Code, Aider, Devin):**
-- Phased specifications (30-50 requirements)
-- Explicit success criteria
-- Self-verification steps
-- Clear boundaries
-- Reference documentation
-
-**For Supervised Agents (Cursor, Cline):**
-- Step-by-step instructions
-- Verification points
-- Visual file references
-- Approval gates
-- Detailed examples
-
-**Universal best practices:**
-- Use AGENTS.md for cross-tool compatibility
-- Progressive context disclosure
-- Reference don't duplicate
-- Measure context usage
-- Clear context between phases
+| Need | Strong Fits |
+|------|-------------|
+| Deep terminal TDD, hooks, subagent review, parallel worktrees | Claude Code, Codex CLI, Gemini CLI, OpenCode |
+| Visual IDE diff review & interactive editing | Cursor, Windsurf, GitHub Copilot Agent Mode, Cline/Roo Code |
+| Structured spec-first IDE workflow (`requirements → design → tasks`) | Kiro, Antigravity |
+| Asynchronous cloud PRs from issues / PRDs | Codex Cloud, GitHub Copilot Coding Agent, Devin, Cursor Background Agents |
+| Open-source, bring-your-own-model CLI | OpenCode, Aider, Cline/Roo Code |
